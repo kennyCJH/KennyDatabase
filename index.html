@@ -270,10 +270,15 @@
           </label>
         </div>
       </div>
-      <div class="modal-footer" style="justify-content: space-between;">
-        <button type="button" class="btn btn-gemini-red" onclick="app.openGeminiFromVaultModal()">
-          ✨ 連結 Gemini 討論此資料
-        </button>
+      <div class="modal-footer" style="justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <button type="button" class="btn btn-gemini-red" onclick="app.openGeminiFromVaultModal()">
+            ✨ 連結 Gemini 討論此資料
+          </button>
+          <span style="font-size: 12px; color: #b91c1c; font-weight: 600;">
+            💡 在打開的 Gemini 按 Ctrl + V（貼上） 並送出
+          </span>
+        </div>
         <div style="display: flex; gap: 8px;">
           <button class="btn" onclick="app.closeVaultModal()">取消</button>
           <button id="vaultSaveBtn" class="btn btn-primary" onclick="app.saveVaultModal()">💾 儲存資料</button>
@@ -476,9 +481,9 @@
           <textarea id="geminiPromptPreview" class="form-textarea" style="min-height: 135px; font-size: 12.5px; background: var(--bg-app);"></textarea>
         </div>
       </div>
-      <div class="modal-footer" style="justify-content: space-between; flex-wrap: wrap;">
-        <div style="font-size: 12px; color: var(--text-muted);">
-          💡 點擊紅色按鈕將自動複製完整勾選內容並開啟 Gemini 新對話視窗（直接 `Ctrl+V` 貼上即可開始對話）
+      <div class="modal-footer" style="justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+        <div style="font-size: 12.5px; color: #b91c1c; font-weight: 600;">
+          💡 在打開的 Gemini 按 Ctrl + V（貼上） 並送出
         </div>
         <div style="display: flex; gap: 8px;">
           <button type="button" class="btn" onclick="app.copyGeminiPromptOnly()">📋 僅複製內容</button>
@@ -494,8 +499,8 @@
   <div id="toastContainer" class="toast-container"></div>
 
   <!-- 載入核心腳本 -->
-  <script src="data.js?v=11"></script>
-  <script src="supabase-client.js?v=11"></script>
-  <script src="app.js?v=11"></script>
+  <script src="data.js?v=12"></script>
+  <script src="supabase-client.js?v=12"></script>
+  <script src="app.js?v=12"></script>
 </body>
 </html>

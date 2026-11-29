@@ -376,6 +376,9 @@ class KennyApp {
           <button class="btn btn-gemini-red btn-sm" onclick="app.openGeminiFromCurrentVaultView()">
             ✨ 連結 Gemini 討論本頁資料
           </button>
+          <span style="font-size: 11.5px; color: #b91c1c; font-weight: 600;">
+            （在打開的 Gemini 按 Ctrl + V（貼上） 並送出）
+          </span>
           <button class="btn btn-sm ${this.viewMode === 'table' ? 'btn-primary' : ''}" onclick="app.setViewMode('table')">
             ☰ 緊湊列表 (Linear)
           </button>
@@ -1318,10 +1321,13 @@ class KennyApp {
               />
             </div>
 
-            <div class="no-print" style="display: flex; gap: 6px; flex-wrap: wrap;">
+            <div class="no-print" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
               <button class="btn btn-gemini-red btn-sm" onclick="app.openGeminiFromStrategyPage('${strategy.id}')">
                 ✨ 連結 Gemini 討論本策略
               </button>
+              <span style="font-size: 11.5px; color: #b91c1c; font-weight: 600;">
+                （在打開的 Gemini 按 Ctrl + V（貼上） 並送出）
+              </span>
               <button class="btn btn-blue btn-sm" onclick="app.openShareModal('${strategy.id}')">
                 🔗 分享與權限設定
               </button>
