@@ -596,7 +596,10 @@ class KennyApp {
           : `${(file.size / 1024).toFixed(1)} KB`;
       this.showToast(`⏳ 正在上傳檔案「${file.name}」(${sizeText})...`);
 
-      const uploaded = await this.store.uploadFile(file);
+      const [uploaded, extractedText] = await Promise.all([
+        this.store.uploadFile(file),
+        this.extractTextFromRawFile(file)
+      ]);
       const fileEntry = {
         id: uploaded.id || 'file_' + Date.now(),
         name: file.name,
@@ -604,6 +607,7 @@ class KennyApp {
         type: file.type || 'application/octet-stream',
         url: uploaded.url || '',
         data: uploaded.file_data || '',
+        extracted_text: extractedText || '',
         cloudFileTopic: uploaded.cloudFileTopic || '',
         chunkUrls: uploaded.chunkUrls || [],
         totalChunks: uploaded.totalChunks || 1
@@ -620,6 +624,7 @@ class KennyApp {
         file_size: file.size,
         file_type: file.type || 'application/octet-stream',
         file_data: uploaded.file_data || '',
+        extracted_text: extractedText || '',
         files: [fileEntry],
         domain: domainSelect ? domainSelect.value : 'vision',
         tags: fileTags,
@@ -681,7 +686,11 @@ class KennyApp {
         size: f.size || 0,
         type: f.type || '',
         url: f.url || '',
+        objectPath: f.objectPath || '',
+        unit: f.unit || 'vault',
+        storedName: f.storedName || '',
         data: f.data || '',
+        extracted_text: f.extracted_text || (idx === 0 ? item.extracted_text || '' : ''),
         cloudFileTopic: f.cloudFileTopic || '',
         chunkUrls: Array.isArray(f.chunkUrls) ? f.chunkUrls : [],
         totalChunks: f.totalChunks || 1,
@@ -697,6 +706,7 @@ class KennyApp {
           type: item.file_type || '',
           url: item.type === 'file' ? item.url || '' : '',
           data: item.file_data || '',
+          extracted_text: item.extracted_text || '',
           cloudFileTopic: item.cloudFileTopic || '',
           chunkUrls: Array.isArray(item.chunkUrls) ? item.chunkUrls : [],
           totalChunks: item.totalChunks || 1,
@@ -816,14 +826,17 @@ class KennyApp {
       }
 
       try {
-        const uploaded = await this.store.uploadFile(file, (pct, cur, tot) => {
-          if (progressEl) {
-            progressEl.innerHTML = `⏳ 正在上傳檔案「${this.escapeHtml(file.name)}」(${sizeText}) — 雲端分片同步進度：<strong>${pct}%</strong> (${cur}/${tot})`;
-          }
-          if (saveBtn) {
-            saveBtn.textContent = `⏳ 上傳中 ${pct}%...`;
-          }
-        });
+        const [uploaded, extractedText] = await Promise.all([
+          this.store.uploadFile(file, (pct, cur, tot) => {
+            if (progressEl) {
+              progressEl.innerHTML = `⏳ 正在上傳並解析檔案「${this.escapeHtml(file.name)}」(${sizeText}) — 進度：<strong>${pct}%</strong> (${cur}/${tot})`;
+            }
+            if (saveBtn) {
+              saveBtn.textContent = `⏳ 上傳中 ${pct}%...`;
+            }
+          }),
+          this.extractTextFromRawFile(file)
+        ]);
 
         this.modalFiles.push({
           id: uploaded.id || 'file_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
@@ -835,6 +848,7 @@ class KennyApp {
           unit: uploaded.unit || 'vault',
           storedName: uploaded.storedName || '',
           data: uploaded.file_data || '',
+          extracted_text: extractedText || '',
           cloudFileTopic: uploaded.cloudFileTopic || '',
           chunkUrls: uploaded.chunkUrls || [],
           totalChunks: uploaded.totalChunks || 1,
@@ -872,6 +886,7 @@ class KennyApp {
       unit: f.unit || 'vault',
       storedName: f.storedName || '',
       data: f.data,
+      extracted_text: f.extracted_text || '',
       cloudFileTopic: f.cloudFileTopic || '',
       chunkUrls: Array.isArray(f.chunkUrls) ? f.chunkUrls : [],
       totalChunks: f.totalChunks || 1
@@ -1038,7 +1053,11 @@ class KennyApp {
       size: f.size,
       type: f.type,
       url: f.url,
+      objectPath: f.objectPath || '',
+      unit: f.unit || 'vault',
+      storedName: f.storedName || '',
       data: f.data,
+      extracted_text: f.extracted_text || '',
       cloudFileTopic: f.cloudFileTopic || '',
       chunkUrls: Array.isArray(f.chunkUrls) ? f.chunkUrls : [],
       totalChunks: f.totalChunks || 1
@@ -1654,7 +1673,10 @@ class KennyApp {
           : `${(file.size / 1024).toFixed(1)} KB`;
       this.showToast(`⏳ 正在上傳檔案「${file.name}」(${sizeText}) 至本策略頁...`);
 
-      const uploaded = await this.store.uploadFile(file);
+      const [uploaded, extractedText] = await Promise.all([
+        this.store.uploadFile(file),
+        this.extractTextFromRawFile(file)
+      ]);
       const fileEntry = {
         id: uploaded.id || 'file_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
         name: file.name,
@@ -1662,6 +1684,7 @@ class KennyApp {
         type: file.type || 'application/octet-stream',
         url: uploaded.url || '',
         data: uploaded.file_data || '',
+        extracted_text: extractedText || '',
         cloudFileTopic: uploaded.cloudFileTopic || '',
         chunkUrls: uploaded.chunkUrls || [],
         totalChunks: uploaded.totalChunks || 1
@@ -1676,6 +1699,7 @@ class KennyApp {
         file_size: file.size,
         file_type: file.type || 'application/octet-stream',
         file_data: uploaded.file_data || '',
+        extracted_text: extractedText || '',
         cloudFileTopic: uploaded.cloudFileTopic || '',
         chunkUrls: uploaded.chunkUrls || [],
         totalChunks: uploaded.totalChunks || 1,
@@ -2281,21 +2305,25 @@ CREATE POLICY "Public Access kenny-vault-files" ON storage.objects FOR ALL USING
         : this.getNormalizedItemFiles(existing);
 
     activeFiles.forEach((f, idx) => {
-      const fileDecoded = this.extractDecodedFileText({ file_data: f.data });
+      const fileDecoded = f.extracted_text || this.extractDecodedFileText({ file_data: f.data });
+      const baseText = `【附加檔案資訊】：${f.name}${f.url ? ` (${f.url})` : ''}`;
       entries.push({
         id: `vm_file_${idx}`,
         badge: '📎 檔案附件',
         label: `上傳檔案附件：${f.name} (${((f.size || 0) / 1024).toFixed(1)} KB)`,
-        text: `【附加檔案資訊】：${f.name}${f.url ? ` (${f.url})` : ''}${fileDecoded ? `\n【檔案文字內容摘錄】：\n${fileDecoded}` : ''}`,
+        baseText,
+        text: fileDecoded ? `${baseText}\n【📄 檔案具體內文全文解析】：\n${fileDecoded}` : baseText,
         checked: true,
-        vaultFileId: existing.id || null
+        vaultFileId: existing.id || null,
+        fileTargets: [f],
+        parentItemId: existing.id || null
       });
     });
 
     this.openGeminiModal(`單筆資料：${title}`, entries);
   }
 
-  // 2) 從「目前資料庫分類列表頁 (收件匣 / 全部資料庫 / 校務六大領域)」啟動 Gemini 勾選
+  // 2) 從「目前資料庫分類列表頁 (收件匣 / 全部資料庫 / 會議研習資料 / 校務六大領域)」啟動 Gemini 勾選
   openGeminiFromCurrentVaultView() {
     const items = this.currentFilteredVaultItems || this.store.getVaultItems();
     const pageTitle = this.currentVaultPageTitle || '知識庫分頁資料';
@@ -2349,40 +2377,255 @@ CREATE POLICY "Public Access kenny-vault-files" ON storage.objects FOR ALL USING
   }
 
   buildGeminiEntryFromVaultItem(item, defaultChecked = true) {
+    const hasFiles =
+      item.type === 'file' ||
+      (Array.isArray(item.files) && item.files.length > 0) ||
+      Boolean(item.file_name);
+
     const badge =
       item.type === 'link'
         ? '🔗 網頁連結'
-        : item.type === 'file'
+        : hasFiles
         ? '📎 檔案附件'
         : '📝 複製文字';
 
     const lines = [`#### [${badge}] ${item.title}`];
-    if (item.url) lines.push(`- 網頁連結 URL：${item.url}`);
+    if (item.url && item.type === 'link') lines.push(`- 網頁連結 URL：${item.url}`);
     if (item.file_name) lines.push(`- 檔案附件名稱：${item.file_name}`);
     if (item.content) lines.push(`- 內容摘錄：\n${item.content}`);
-    if (item.type === 'file') {
-      const fileDecoded = this.extractDecodedFileText(item);
-      if (fileDecoded) {
-        lines.push(`- 檔案內文全文摘錄：\n${fileDecoded}`);
-      }
-    }
     if (Array.isArray(item.tags) && item.tags.length > 0) {
       lines.push(`- 標籤：#${item.tags.join(' #')}`);
     }
 
+    const baseText = lines.join('\n');
+    const fileTargets = hasFiles ? this.getNormalizedItemFiles(item) : [];
+
+    // 若檔案已有預先解析的文字，立即組入
+    const decodedBlocks = [];
+    fileTargets.forEach((f) => {
+      const txt = f.extracted_text || this.extractDecodedFileText({ file_data: f.data });
+      if (txt) {
+        decodedBlocks.push(`- 📄 檔案具體內文全文解析（${f.name}）：\n${txt}`);
+      }
+    });
+    if (decodedBlocks.length === 0 && hasFiles) {
+      const fallbackTxt = item.extracted_text || this.extractDecodedFileText(item);
+      if (fallbackTxt) {
+        decodedBlocks.push(`- 📄 檔案具體內文全文解析：\n${fallbackTxt}`);
+      }
+    }
+
+    const fullText =
+      decodedBlocks.length > 0 ? `${baseText}\n${decodedBlocks.join('\n\n')}` : baseText;
+
     return {
       id: `vault_${item.id}`,
       badge,
-      label: `${item.title}${item.url ? ` (${item.url.slice(0, 38)}...)` : item.file_name ? ` [檔案: ${item.file_name}]` : ''}`,
+      label: `${item.title}${item.url && item.type === 'link' ? ` (${item.url.slice(0, 38)}...)` : item.file_name ? ` [檔案: ${item.file_name}]` : ''}`,
       sublabel: item.content ? item.content.slice(0, 75) + (item.content.length > 75 ? '...' : '') : '',
-      text: lines.join('\n'),
+      baseText,
+      text: fullText,
       checked: defaultChecked,
-      vaultFileId: item.type === 'file' ? item.id : null
+      vaultFileId: hasFiles ? item.id : null,
+      fileTargets,
+      parentItemId: item.id
     };
   }
 
+  // --------------------------------------------------------------------------
+  // 瀏覽器端 PDF / PPTX / DOCX / XLSX / Markdown / TXT 檔案具體內文解析引擎
+  // --------------------------------------------------------------------------
+  decodeXmlEntities(str) {
+    return String(str || '')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'");
+  }
+
+  async extractTextFromArrayBuffer(arrayBuffer, fileName = '', mimeType = '') {
+    if (!arrayBuffer || arrayBuffer.byteLength === 0) return '';
+    const lowerName = String(fileName || '').toLowerCase();
+    const lowerMime = String(mimeType || '').toLowerCase();
+    const MAX_CHARS = 45000;
+
+    try {
+      // 1. 解析 PDF 檔案 (.pdf) — 使用 PDF.js 逐頁提取真實文字內容
+      if (lowerName.endsWith('.pdf') || lowerMime.includes('pdf')) {
+        if (!window.pdfjsLib) {
+          console.warn('PDF.js 尚未載入');
+          return '';
+        }
+        const loadingTask = window.pdfjsLib.getDocument({
+          data: new Uint8Array(arrayBuffer)
+        });
+        const pdf = await loadingTask.promise;
+        const maxPages = Math.min(pdf.numPages, 60);
+        const pageTexts = [];
+        let totalExtractedChars = 0;
+
+        for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
+          const page = await pdf.getPage(pageNum);
+          const textContent = await page.getTextContent();
+          const pageStr = (textContent.items || [])
+            .map((it) => it.str || '')
+            .join(' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (pageStr) {
+            pageTexts.push(`[第 ${pageNum} 頁]\n${pageStr}`);
+            totalExtractedChars += pageStr.length;
+          }
+          if (totalExtractedChars >= MAX_CHARS) {
+            pageTexts.push(`\n...（後略，共 ${pdf.numPages} 頁，已擷取前 ${pageNum} 頁核心內文）`);
+            break;
+          }
+        }
+
+        if (pageTexts.length === 0) {
+          return `（⚠️ 系統檢測此 PDF「${fileName}」共 ${pdf.numPages} 頁為「純掃描圖片型 PDF」，內部無文字圖層可提取；請點擊上方「⬇️ 下載勾選的附件檔」，將此 PDF 直接拖曳至 Gemini 對話框由 Gemini 進行圖片視覺辨識）`;
+        }
+        return pageTexts.join('\n\n').slice(0, MAX_CHARS);
+      }
+
+      // 2. 解析 PowerPoint 簡報 (.pptx) — 使用 JSZip 提取每一張投影片 <a:t> 文字
+      if (
+        lowerName.endsWith('.pptx') ||
+        lowerMime.includes('presentationml')
+      ) {
+        if (!window.JSZip) return '';
+        const zip = await window.JSZip.loadAsync(arrayBuffer);
+        const slideFiles = Object.keys(zip.files)
+          .filter((p) => /^ppt\/slides\/slide\d+\.xml$/i.test(p))
+          .sort((a, b) => {
+            const nA = parseInt((a.match(/slide(\d+)\.xml/i) || [])[1] || '0', 10);
+            const nB = parseInt((b.match(/slide(\d+)\.xml/i) || [])[1] || '0', 10);
+            return nA - nB;
+          });
+
+        const slideTexts = [];
+        for (let i = 0; i < slideFiles.length; i++) {
+          const xml = await zip.files[slideFiles[i]].async('string');
+          const matches = Array.from(xml.matchAll(/<a:t[^>]*>([\s\S]*?)<\/a:t>/gi));
+          const text = matches
+            .map((m) => this.decodeXmlEntities(m[1]).trim())
+            .filter(Boolean)
+            .join(' ');
+          if (text) {
+            slideTexts.push(`[投影片第 ${i + 1} 頁]\n${text}`);
+          }
+        }
+        return slideTexts.join('\n\n').slice(0, MAX_CHARS);
+      }
+
+      // 3. 解析 Word 文件 (.docx) — 使用 JSZip 提取 word/document.xml <w:t> 段落文字
+      if (
+        lowerName.endsWith('.docx') ||
+        lowerMime.includes('wordprocessingml')
+      ) {
+        if (!window.JSZip) return '';
+        const zip = await window.JSZip.loadAsync(arrayBuffer);
+        const docFile = zip.files['word/document.xml'];
+        if (!docFile) return '';
+        const xml = await docFile.async('string');
+        const paragraphs = xml.split(/<\/w:p>/i);
+        const paraTexts = [];
+        for (const p of paragraphs) {
+          const matches = Array.from(p.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/gi));
+          const pText = matches
+            .map((m) => this.decodeXmlEntities(m[1]))
+            .join('')
+            .trim();
+          if (pText) paraTexts.push(pText);
+        }
+        return paraTexts.join('\n').slice(0, MAX_CHARS);
+      }
+
+      // 4. 解析 Excel 試算表 (.xlsx) — 使用 JSZip 提取 xl/sharedStrings.xml 文字
+      if (
+        lowerName.endsWith('.xlsx') ||
+        lowerMime.includes('spreadsheetml')
+      ) {
+        if (!window.JSZip) return '';
+        const zip = await window.JSZip.loadAsync(arrayBuffer);
+        const sharedFile = zip.files['xl/sharedStrings.xml'];
+        if (!sharedFile) return '';
+        const xml = await sharedFile.async('string');
+        const matches = Array.from(xml.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/gi));
+        return matches
+          .map((m) => this.decodeXmlEntities(m[1]).trim())
+          .filter(Boolean)
+          .join(' ｜ ')
+          .slice(0, MAX_CHARS);
+      }
+
+      // 5. 解析純文字 / Markdown / CSV / JSON (.md, .txt, .csv, .json)
+      if (
+        lowerName.endsWith('.md') ||
+        lowerName.endsWith('.txt') ||
+        lowerName.endsWith('.csv') ||
+        lowerName.endsWith('.json') ||
+        lowerMime.startsWith('text/')
+      ) {
+        const decoder = new TextDecoder('utf-8');
+        return decoder.decode(arrayBuffer).slice(0, MAX_CHARS);
+      }
+    } catch (err) {
+      console.warn(`解析檔案「${fileName}」內文略過:`, err);
+    }
+    return '';
+  }
+
+  async extractTextFromRawFile(file) {
+    if (!file) return '';
+    try {
+      const arrayBuffer = await file.arrayBuffer();
+      return await this.extractTextFromArrayBuffer(arrayBuffer, file.name, file.type);
+    } catch (e) {
+      console.warn('從本地 File 提取內文略過:', e);
+      return '';
+    }
+  }
+
+  async extractTextFromStoredFileTarget(fileTarget) {
+    if (!fileTarget) return '';
+    if (fileTarget.extracted_text && fileTarget.extracted_text.length > 5) {
+      return fileTarget.extracted_text;
+    }
+    const inlineDecoded = this.extractDecodedFileText({
+      file_data: fileTarget.data || fileTarget.file_data
+    });
+    if (inlineDecoded) {
+      fileTarget.extracted_text = inlineDecoded;
+      return inlineDecoded;
+    }
+
+    try {
+      const href = await this.store.resolveFileDownloadHref(fileTarget);
+      if (!href) return '';
+      const res = await fetch(href);
+      if (!res.ok) return '';
+      const arrayBuffer = await res.arrayBuffer();
+      const extracted = await this.extractTextFromArrayBuffer(
+        arrayBuffer,
+        fileTarget.name || fileTarget.file_name || '',
+        fileTarget.type || fileTarget.file_type || ''
+      );
+      if (extracted) {
+        fileTarget.extracted_text = extracted;
+      }
+      return extracted;
+    } catch (e) {
+      console.warn('從已儲存檔案提取文字失敗:', e);
+      return '';
+    }
+  }
+
   extractDecodedFileText(item) {
-    if (!item || !item.file_data) return '';
+    if (!item) return '';
+    if (item.extracted_text) return item.extracted_text;
+    if (!item.file_data) return '';
     try {
       if (item.file_data.startsWith('data:text/')) {
         const commaIdx = item.file_data.indexOf(',');
@@ -2408,6 +2651,93 @@ CREATE POLICY "Public Access kenny-vault-files" ON storage.objects FOR ALL USING
     this.renderGeminiCheckList();
     this.rebuildGeminiPromptPreview();
     document.getElementById('geminiModal').classList.add('open');
+
+    // 自動針對所有尚未解析內文的 PDF / PPTX / DOCX / 附件檔案進行背景即時解析並填入預覽區
+    this.hydrateGeminiEntriesWithFileContents();
+  }
+
+  async hydrateGeminiEntriesWithFileContents() {
+    const entriesWithFiles = (this.geminiEntries || []).filter(
+      (e) => Array.isArray(e.fileTargets) && e.fileTargets.length > 0
+    );
+    if (entriesWithFiles.length === 0) return;
+
+    const statusTextEl = document.getElementById('geminiFileAttachmentStatusText');
+    const launchBtn = document.getElementById('geminiLaunchBtn');
+    const fileBar = document.getElementById('geminiFileAttachmentBar');
+
+    // 檢查是否有任何檔案尚未提取文字
+    const needsExtraction = entriesWithFiles.some((e) =>
+      e.fileTargets.some((f) => !f.extracted_text)
+    );
+
+    if (fileBar) fileBar.style.display = 'flex';
+
+    if (needsExtraction) {
+      if (statusTextEl) {
+        statusTextEl.innerHTML =
+          '⏳ <strong>正在自動讀取並解析 PDF / 簡報 / 文件檔案的具體內文...</strong>（完成後將自動帶入下方預覽區）';
+      }
+      if (launchBtn) {
+        launchBtn.disabled = true;
+        launchBtn.textContent = '⏳ 正在解析 PDF / 檔案內文...';
+      }
+    }
+
+    let totalCharsExtracted = 0;
+    let totalFilesExtracted = 0;
+
+    for (const entry of entriesWithFiles) {
+      const decodedBlocks = [];
+      let updatedParent = false;
+
+      for (const f of entry.fileTargets) {
+        const text = await this.extractTextFromStoredFileTarget(f);
+        if (text) {
+          decodedBlocks.push(`- 📄 檔案具體內文全文解析（${f.name}）：\n${text}`);
+          totalCharsExtracted += text.length;
+          totalFilesExtracted++;
+          updatedParent = true;
+        }
+      }
+
+      if (decodedBlocks.length > 0) {
+        entry.text = `${entry.baseText || entry.text}\n${decodedBlocks.join('\n\n')}`;
+        this.rebuildGeminiPromptPreview();
+      }
+
+      // 將解析出的 PDF/PPTX 內文快取回該筆知識庫項目，下次開啟 0 秒完成
+      if (updatedParent && entry.parentItemId) {
+        const vaultItem = this.store
+          .getVaultItems()
+          .find((i) => i.id === entry.parentItemId);
+        if (vaultItem) {
+          vaultItem.extracted_text = entry.fileTargets[0].extracted_text || '';
+          if (Array.isArray(vaultItem.files)) {
+            vaultItem.files.forEach((vf, idx) => {
+              if (entry.fileTargets[idx] && entry.fileTargets[idx].extracted_text) {
+                vf.extracted_text = entry.fileTargets[idx].extracted_text;
+              }
+            });
+          }
+          this.store.saveVaultItemsLocal(this.store.getVaultItems());
+        }
+      }
+    }
+
+    if (launchBtn) {
+      launchBtn.disabled = false;
+      launchBtn.textContent = '🚀 確認勾選內容，丟入 Gemini 新對話';
+    }
+
+    if (statusTextEl) {
+      if (totalCharsExtracted > 0) {
+        statusTextEl.innerHTML = `✅ <strong>已成功解析 ${totalFilesExtracted} 個 PDF／附件檔案的具體內文（共 ${totalCharsExtracted.toLocaleString()} 字）並帶入下方預覽區！</strong> 點擊右下角紅色按鈕後，在 Gemini 直接按 <code>Ctrl+V</code> 即可貼上完整檔案內文。`;
+      } else {
+        statusTextEl.innerHTML =
+          '📎 已勾選項目包含檔案附件（若為純圖片或特殊格式檔案，可點擊右側按鈕下載後拖曳至 Gemini 對話框）';
+      }
+    }
   }
 
   closeGeminiModal() {
@@ -2516,7 +2846,7 @@ CREATE POLICY "Public Access kenny-vault-files" ON storage.objects FOR ALL USING
       return;
     }
 
-    // 1. 先將完整無截斷的內容複製到剪貼簿
+    // 1. 先將完整無截斷的內容（含 PDF/PPTX/DOCX 具體內文）複製到剪貼簿
     try {
       await navigator.clipboard.writeText(promptText);
     } catch (e) {
@@ -2525,13 +2855,15 @@ CREATE POLICY "Public Access kenny-vault-files" ON storage.objects FOR ALL USING
       document.execCommand('copy');
     }
 
-    // 2. 開啟 Gemini 新對話視窗（同時帶入 URL 參數與剪貼簿雙重保障）
+    // 2. 開啟 Gemini 新對話視窗
     const encodedPrompt = encodeURIComponent(promptText.slice(0, 1800));
     const geminiUrl = `https://gemini.google.com/app?q=${encodedPrompt}`;
     window.open(geminiUrl, '_blank');
 
     this.closeGeminiModal();
-    this.showToast('🚀 已複製勾選內容並開啟 Gemini 新對話！在 Gemini 按 Ctrl+V 貼上即可立即討論');
+    this.showToast(
+      `🚀 已將完整資料與檔案具體內文（共 ${promptText.length.toLocaleString()} 字）複製至剪貼簿！請在 Gemini 對話框按 Ctrl+V 貼上`
+    );
   }
   showToast(message) {
     const container = document.getElementById('toastContainer');

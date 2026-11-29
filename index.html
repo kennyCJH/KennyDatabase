@@ -9,7 +9,16 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <!-- Supabase JS SDK (v2) -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <link rel="stylesheet" href="styles.css?v=7" />
+  <!-- PDF.js & JSZip：用於瀏覽器端直接解析 PDF、PPTX、DOCX、XLSX 檔案具體內文並傳送至 Gemini -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script>
+    if (window.pdfjsLib) {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+        'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    }
+  </script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <link rel="stylesheet" href="styles.css?v=11" />
 </head>
 <body>
 
@@ -443,10 +452,10 @@
         <!-- 勾選清單容器 -->
         <div id="geminiCheckList" class="gemini-check-list"></div>
 
-        <!-- 若包含實體檔案，提供一鍵下載以便拖入 Gemini -->
-        <div id="geminiFileAttachmentBar" style="display: none; align-items: center; justify-content: space-between; padding: 8px 12px; background: #fffbeb; border: 1px solid #fde68a; border-radius: var(--radius-sm); font-size: 12.5px; color: #92400e;">
-          <span>📎 已勾選項目包含上傳之檔案附件（文字內容已自動摘錄；若為 PDF/Office 檔亦可下載後拖曳至 Gemini 對話框）</span>
-          <button type="button" class="btn btn-sm" onclick="app.downloadCheckedGeminiFiles()">⬇️ 下載勾選的附件檔</button>
+        <!-- 若包含實體檔案，顯示內文解析狀態並提供一鍵下載 -->
+        <div id="geminiFileAttachmentBar" style="display: none; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; background: #fffbeb; border: 1px solid #fde68a; border-radius: var(--radius-sm); font-size: 12.5px; color: #92400e;">
+          <span id="geminiFileAttachmentStatusText">📎 已勾選項目包含上傳之檔案附件（系統已自動解析 PDF / 簡報 / 文件內文並帶入下方預覽區）</span>
+          <button type="button" class="btn btn-sm" style="flex-shrink: 0;" onclick="app.downloadCheckedGeminiFiles()">⬇️ 下載勾選的附件檔</button>
         </div>
 
         <!-- 選擇希望 Gemini 協助的討論方向 -->
@@ -473,7 +482,7 @@
         </div>
         <div style="display: flex; gap: 8px;">
           <button type="button" class="btn" onclick="app.copyGeminiPromptOnly()">📋 僅複製內容</button>
-          <button type="button" class="btn btn-gemini-red" onclick="app.launchGeminiWithPrompt()">
+          <button type="button" id="geminiLaunchBtn" class="btn btn-gemini-red" onclick="app.launchGeminiWithPrompt()">
             🚀 確認勾選內容，丟入 Gemini 新對話
           </button>
         </div>
@@ -485,8 +494,8 @@
   <div id="toastContainer" class="toast-container"></div>
 
   <!-- 載入核心腳本 -->
-  <script src="data.js?v=10"></script>
-  <script src="supabase-client.js?v=10"></script>
-  <script src="app.js?v=10"></script>
+  <script src="data.js?v=11"></script>
+  <script src="supabase-client.js?v=11"></script>
+  <script src="app.js?v=11"></script>
 </body>
 </html>
