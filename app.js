@@ -122,7 +122,13 @@ class KennyApp {
 
     const dot = document.getElementById('cloudStatusDot');
     const txt = document.getElementById('cloudStatusText');
-    if (this.store.cloudMode === 'supabase') {
+    if (this.store.cloudMode === 'render_backend') {
+      dot.className = 'status-indicator online';
+      txt.textContent =
+        this.store.backendStorageType === 'supabase'
+          ? 'Render + Supabase 私有雲端儲存已連線'
+          : 'Render 雲端同步伺服器已連線';
+    } else if (this.store.cloudMode === 'supabase') {
       dot.className = 'status-indicator online';
       txt.textContent = 'Supabase 雲端同步已連線';
     } else {
@@ -797,6 +803,9 @@ class KennyApp {
           size: file.size,
           type: file.type || 'application/octet-stream',
           url: uploaded.url || '',
+          objectPath: uploaded.objectPath || '',
+          unit: uploaded.unit || 'vault',
+          storedName: uploaded.storedName || '',
           data: uploaded.file_data || '',
           cloudFileTopic: uploaded.cloudFileTopic || '',
           chunkUrls: uploaded.chunkUrls || [],
@@ -831,6 +840,9 @@ class KennyApp {
       size: f.size,
       type: f.type,
       url: f.url,
+      objectPath: f.objectPath || '',
+      unit: f.unit || 'vault',
+      storedName: f.storedName || '',
       data: f.data,
       cloudFileTopic: f.cloudFileTopic || '',
       chunkUrls: Array.isArray(f.chunkUrls) ? f.chunkUrls : [],
@@ -940,26 +952,36 @@ class KennyApp {
 
   async deleteSelectedModalFiles() {
     if (!this.modalFiles || this.modalFiles.length === 0) return;
-    const checkedCount = this.modalFiles.filter((f) => f.checked).length;
+    const toDelete = this.modalFiles.filter((f) => f.checked);
+    const checkedCount = toDelete.length;
     if (checkedCount === 0) {
       alert('請先勾選您要刪除的檔案！');
       return;
     }
     if (!confirm(`確定要刪除已勾選的 ${checkedCount} 個檔案嗎？`)) return;
+    for (const f of toDelete) {
+      if (f && f.id) {
+        this.store.deleteFileFromServer(f.id);
+      }
+    }
     this.modalFiles = this.modalFiles.filter((f) => !f.checked);
     this.renderModalFileList();
     await this.autoPersistModalFilesIfEditing();
-    this.showToast(`🗑️ 已刪除所選的 ${checkedCount} 個檔案`);
+    this.showToast(`🗑️ 已刪除所選的 ${checkedCount} 個檔案並清理雲端儲存`);
   }
 
   async deleteSingleModalFile(idx) {
     if (!this.modalFiles || !this.modalFiles[idx]) return;
-    const targetName = this.modalFiles[idx].name;
+    const targetFile = this.modalFiles[idx];
+    const targetName = targetFile.name;
     if (!confirm(`確定要刪除檔案「${targetName}」嗎？`)) return;
+    if (targetFile.id) {
+      this.store.deleteFileFromServer(targetFile.id);
+    }
     this.modalFiles.splice(idx, 1);
     this.renderModalFileList();
     await this.autoPersistModalFilesIfEditing();
-    this.showToast(`🗑️ 已刪除檔案「${targetName}」`);
+    this.showToast(`🗑️ 已刪除檔案「${targetName}」並清理雲端儲存`);
   }
 
   async downloadModalFile(idx) {

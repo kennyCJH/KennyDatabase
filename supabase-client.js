@@ -1,11 +1,9 @@
 // ============================================================================
-// KennyDatabase - 跨裝置自動雲端同步與多引擎資料管理中心
+// KennyDatabase - 跨裝置自動雲端同步與多引擎資料管理中心 (v3.0 Render + Supabase Private Storage)
 // 支援：
-// 1. 內建免設定「跨電腦即時雲端同步引擎 (Auto Cloud Sync + GitHub cloud_db.json)」
-//    - 任何電腦、手機、平板登入後修改資料，自動透過加密雲端頻道即時同步，無須手動設定！
-//    - 支援大型檔案（如 3.2MB+ PPTX / PDF / Word）自動分片雲端同步 + IndexedDB 高速儲存
-// 2. 選配「Supabase 雲端 PostgreSQL 資料庫」
-// 3. 跨裝置單頁分享（自動讀取最新雲端狀態 + 攜帶式封包雙重保障）
+// 1. Render 後端 API + Supabase Private Storage（私有 Bucket 持久化儲存原檔、RBAC 權限代取、SSE 即時同步）
+// 2. 靜態網頁離線/跨機備援（IndexedDB + ntfy 分片雲端頻道 + GitHub cloud_db.json）
+// 3. 跨裝置單頁分享（後端 /api/share/:slug 權限驗證 + 攜帶式封包雙重保障）
 // ============================================================================
 
 class KennyDataStore {
@@ -16,21 +14,26 @@ class KennyDataStore {
       STRATEGIES: 'kenny_db_strategies_v1',
       CONFIG: 'kenny_db_config_v1',
       AUTH_UNLOCKED: 'kenny_db_principal_unlocked_v1',
+      AUTH_TOKEN: 'kenny_db_principal_token_v1',
       LAST_UPDATED_AT: 'kenny_db_last_updated_at_v1',
       DELETED_IDS: 'kenny_db_deleted_ids_v1'
     };
 
-    // 內建專屬跨裝置雲端同步頻道（開箱即用，免註冊免設定即可跨電腦同步）
+    // 備援跨裝置雲端同步頻道（當處於純靜態 GitHub Pages 環境時自動啟用）
     this.AUTO_CLOUD_TOPIC = 'kenny_principal_db_v3_sync_cany1234';
     this.AUTO_CLOUD_ENDPOINT = `https://ntfy.sh/${this.AUTO_CLOUD_TOPIC}`;
     this.clientInstanceId = 'client_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
 
     this.config = this.loadConfig();
     this.supabase = null;
-    this.isCloudConnected = true; // 預設即啟用內建跨裝置雲端同步
-    this.cloudMode = 'auto_cloud'; // 'auto_cloud' | 'supabase'
+    this.backendAvailable = false;
+    this.backendStorageType = 'local'; // 'supabase' | 'local'
+    this.isCloudConnected = true;
+    this.cloudMode = 'auto_cloud'; // 'render_backend' | 'auto_cloud' | 'supabase'
     this.syncTimer = null;
     this.sseConnection = null;
+    this.backendSseConnection = null;
+    this.activeShareContext = null; // { slug, passcode }
     this.initSupabaseClient();
   }
 
@@ -38,7 +41,7 @@ class KennyDataStore {
     const defaultCfg = {
       principalName: 'Kenny 校長',
       schoolName: '國民小學治校知識庫與策略中心',
-      principalPin: 'cany1234', // 預設校長主工作台驗證密碼
+      principalPin: 'cany1234',
       supabaseUrl: '',
       supabaseAnonKey: '',
       githubRepoUrl: 'https://github.com/kennyCJH/KennyDatabase'
@@ -98,6 +101,43 @@ class KennyDataStore {
     } catch (e) {}
   }
 
+  getAuthHeaders(extra = {}) {
+    const token =
+      sessionStorage.getItem(this.STORAGE_KEYS.AUTH_TOKEN) ||
+      localStorage.getItem(this.STORAGE_KEYS.AUTH_TOKEN) ||
+      '';
+    const pin = this.config.principalPin || 'cany1234';
+    const headers = {
+      'X-Principal-Pin': pin,
+      ...extra
+    };
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+    return headers;
+  }
+
+  // 偵測是否運行於 Render / Node.js 後端伺服器環境
+  async probeBackendHealth() {
+    try {
+      const res = await fetch('/api/health', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.ok) {
+          this.backendAvailable = true;
+          this.backendStorageType = data.storage || 'local';
+          this.cloudMode = 'render_backend';
+          this.isCloudConnected = true;
+          return data;
+        }
+      }
+    } catch (e) {
+      // 非後端環境（例如純 GitHub Pages）
+    }
+    this.backendAvailable = false;
+    return null;
+  }
+
   // --------------------------------------------------------------------------
   // 校長工作台密碼驗證機制 (預設密碼：cany1234)
   // --------------------------------------------------------------------------
@@ -133,14 +173,40 @@ class KennyDataStore {
           })
         );
       }
+      // 同步向後端伺服器取得 HttpOnly Session Cookie 與 Bearer Token
+      this.loginBackendSession(inputPwd, rememberDays).catch(() => {});
       return true;
     }
     return false;
   }
 
+  async loginBackendSession(password, rememberDays = 7) {
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({ password, rememberDays })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.token) {
+          sessionStorage.setItem(this.STORAGE_KEYS.AUTH_TOKEN, data.token);
+          if (rememberDays > 0) {
+            localStorage.setItem(this.STORAGE_KEYS.AUTH_TOKEN, data.token);
+          }
+          this.backendAvailable = true;
+          this.cloudMode = 'render_backend';
+        }
+      }
+    } catch (e) {}
+  }
+
   lockPrincipalSession() {
     sessionStorage.removeItem(this.STORAGE_KEYS.AUTH_UNLOCKED);
     localStorage.removeItem(this.STORAGE_KEYS.AUTH_UNLOCKED);
+    sessionStorage.removeItem(this.STORAGE_KEYS.AUTH_TOKEN);
+    localStorage.removeItem(this.STORAGE_KEYS.AUTH_TOKEN);
+    fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
   }
 
   ensureAuthorized() {
@@ -170,7 +236,9 @@ class KennyDataStore {
     }
     this.supabase = null;
     this.isCloudConnected = true;
-    this.cloudMode = 'auto_cloud';
+    if (!this.backendAvailable) {
+      this.cloudMode = 'auto_cloud';
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -211,7 +279,7 @@ class KennyDataStore {
   }
 
   // --------------------------------------------------------------------------
-  // IndexedDB 大容量檔案儲存庫（支援數十 MB 簡報/PDF 本地高速存取，不受 localStorage 5MB 限制）
+  // IndexedDB 大容量檔案儲存庫（本地快取加速）
   // --------------------------------------------------------------------------
   openFileIdb() {
     return new Promise((resolve) => {
@@ -288,7 +356,6 @@ class KennyDataStore {
   }
 
   saveVaultItemsLocal(items) {
-    // 確保大型檔案實體存入 IndexedDB，並將記憶體與 localStorage 中的屬性轉為輕量指標 (idb://...)
     const normalizedItems = (items || []).map((item) => {
       const copy = { ...item };
       if (copy.file_data && copy.file_data.length > 150000 && !copy.file_data.startsWith('idb://')) {
@@ -300,7 +367,11 @@ class KennyDataStore {
         copy.files = copy.files.map((f) => {
           const fCopy = { ...f };
           if (fCopy.data && fCopy.data.length > 150000 && !fCopy.data.startsWith('idb://')) {
-            const fKey = fCopy.id ? (fCopy.id.startsWith('file_') ? fCopy.id : `file_${fCopy.id}`) : `file_${Date.now()}`;
+            const fKey = fCopy.id
+              ? fCopy.id.startsWith('file_')
+                ? fCopy.id
+                : `file_${fCopy.id}`
+              : `file_${Date.now()}`;
             this.saveFileBlobToIdb(fKey, fCopy.data);
             fCopy.data = `idb://${fKey}`;
           }
@@ -369,9 +440,29 @@ class KennyDataStore {
     return updatedItem;
   }
 
+  async deleteFileFromServer(fileId) {
+    if (!fileId) return;
+    try {
+      await fetch(`/api/files/${encodeURIComponent(fileId)}`, {
+        method: 'DELETE',
+        headers: this.getAuthHeaders()
+      });
+    } catch (e) {}
+  }
+
   async deleteVaultItem(id) {
     this.ensureAuthorized();
     this.addDeletedId(id);
+
+    const target = this.getVaultItems().find((i) => i.id === id);
+    if (target && Array.isArray(target.files)) {
+      for (const f of target.files) {
+        if (f && f.id) {
+          this.deleteFileFromServer(f.id);
+        }
+      }
+    }
+
     const items = this.getVaultItems().filter((i) => i.id !== id);
     this.saveVaultItemsLocal(items);
 
@@ -400,20 +491,18 @@ class KennyDataStore {
   }
 
   // --------------------------------------------------------------------------
-  // 大型檔案（如 3.2MB+ PPTX / PDF / Word）自動分片雲端同步與本地 IndexedDB 儲存引擎
+  // 檔案上傳與下載（優先透過 Render 後端寫入 Supabase Private Storage）
   // --------------------------------------------------------------------------
   async uploadLargeFileToCloudChunks(fileId, dataUrl, onProgress = null) {
     const cleanId = fileId.replace(/[^a-zA-Z0-9_]/g, '');
     const cloudFileTopic = `kenny_f_${cleanId}`;
     const endpoint = `https://ntfy.sh/${cloudFileTopic}`;
 
-    // 每片 400KB (400,000 字元)，確保遠低於雲端單一請求上限，100% 穩定通過不觸發 HTTP 413
     const CHUNK_SIZE = 400000;
     const totalChunks = Math.ceil(dataUrl.length / CHUNK_SIZE);
     const chunkUrls = new Array(totalChunks).fill('');
     let completed = 0;
 
-    // 以每批 3 個分片並行上傳，3.2MB PPTX (約 11 片) 僅需約 1.5 ~ 2.5 秒即可完成雲端上傳
     const BATCH_SIZE = 3;
     for (let start = 0; start < totalChunks; start += BATCH_SIZE) {
       const batchIndices = [];
@@ -471,7 +560,6 @@ class KennyDataStore {
   async downloadLargeFileFromCloudChunks(fileObj) {
     if (!fileObj) return '';
     try {
-      // 方式 A：若具備各分片直連網址且數量完整，直接並行高速抓取重組
       if (
         Array.isArray(fileObj.chunkUrls) &&
         fileObj.chunkUrls.length > 0 &&
@@ -491,7 +579,6 @@ class KennyDataStore {
         if (joined.startsWith('data:')) return joined;
       }
 
-      // 方式 B：從該檔案專屬雲端頻道輪詢所有分片並重組
       if (fileObj.cloudFileTopic) {
         const pollUrl = `https://ntfy.sh/${fileObj.cloudFileTopic}/json?poll=1&since=all&t=${Date.now()}`;
         const res = await fetch(pollUrl, { cache: 'no-store' });
@@ -533,10 +620,47 @@ class KennyDataStore {
     return '';
   }
 
-  async uploadFile(file, onProgress = null) {
+  async uploadFile(file, onProgress = null, unit = 'vault') {
+    // 1. 優先透過 Render 後端 API 上傳至 Supabase Private Storage (私有 Bucket 持久化儲存)
+    try {
+      if (typeof onProgress === 'function') onProgress(15, 1, 2);
+      const res = await fetch('/api/files/upload', {
+        method: 'POST',
+        headers: this.getAuthHeaders({
+          'Content-Type': file.type || 'application/octet-stream',
+          'X-File-Name': encodeURIComponent(file.name),
+          'X-Unit': unit
+        }),
+        body: file
+      });
+
+      if (res.ok) {
+        const result = await res.json();
+        if (result && result.ok && result.file) {
+          this.backendAvailable = true;
+          this.cloudMode = 'render_backend';
+          if (typeof onProgress === 'function') onProgress(100, 2, 2);
+          return {
+            id: result.file.id,
+            url: result.file.url,
+            objectPath: result.file.objectPath,
+            unit: result.file.unit,
+            storedName: result.file.storedName,
+            file_data: '',
+            cloudFileTopic: '',
+            chunkUrls: [],
+            totalChunks: 1,
+            storageMode: 'render_supabase_private'
+          };
+        }
+      }
+    } catch (e) {
+      // 若不在 Render 後端環境，自動降級至靜態雲端分片引擎
+    }
+
     const fileId = 'file_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
 
-    // 1. 若有連接 Supabase Storage，優先上傳至 Supabase
+    // 2. 若前端有直接設定 Supabase Storage
     if (this.cloudMode === 'supabase' && this.supabase) {
       try {
         const safeName = `${Date.now()}_${file.name.replace(/[^a-zA-Z0-9._-\u4e00-\u9fa5]/g, '_')}`;
@@ -561,7 +685,7 @@ class KennyDataStore {
       }
     }
 
-    // 2. 在本地將檔案轉為 DataURL 並寫入 IndexedDB（支援 3.2MB 甚至數十 MB 檔案）
+    // 3. 本地轉為 DataURL 寫入 IndexedDB + 分片雲端備援
     const dataUrl = await new Promise((resolve) => {
       const reader = new FileReader();
       reader.onload = (e) => resolve(e.target.result || '');
@@ -573,10 +697,8 @@ class KennyDataStore {
       throw new Error('讀取檔案失敗，請確認檔案是否有效');
     }
 
-    // 寫入瀏覽器 IndexedDB 大容量資料庫
     await this.saveFileBlobToIdb(fileId, dataUrl);
 
-    // 3. 若檔案大於 ~120KB (DataURL 長度 > 160,000，例如 3.2MB PPTX)，啟動分片雲端上傳並回傳輕量指標
     if (dataUrl.length > 160000) {
       const chunkMeta = await this.uploadLargeFileToCloudChunks(fileId, dataUrl, onProgress);
       return {
@@ -605,7 +727,6 @@ class KennyDataStore {
     };
   }
 
-  // 將 DataURL 轉換為瀏覽器原生 Blob Object URL，解決 Chrome/Edge 對 >2MB data: URL 下載失敗的限制
   dataUrlToBlobUrl(dataUrl) {
     try {
       if (!dataUrl || !dataUrl.startsWith('data:')) return dataUrl;
@@ -640,17 +761,48 @@ class KennyDataStore {
     const rawUrl = fileObjOrItem.url || '';
     const rawData = fileObjOrItem.data || fileObjOrItem.file_data || '';
 
-    // 1. 外部直連網址 (如 Supabase Storage)
-    if (rawUrl && !rawUrl.startsWith('idb://') && !rawUrl.startsWith('data:')) {
+    // 1. 若為後端私有儲存路由 (/api/files/:fileId)，攜帶 RBAC 權限憑證或單頁分享通行碼由後端代取
+    const apiFileUrl =
+      rawUrl && rawUrl.startsWith('/api/files/')
+        ? rawUrl
+        : fileObjOrItem.objectPath && fileObjOrItem.id
+        ? `/api/files/${fileObjOrItem.id}`
+        : '';
+
+    if (apiFileUrl) {
+      try {
+        const params = new URLSearchParams();
+        if (this.activeShareContext && this.activeShareContext.slug) {
+          params.set('share', this.activeShareContext.slug);
+          if (this.activeShareContext.passcode) {
+            params.set('passcode', this.activeShareContext.passcode);
+          }
+        }
+        const queryStr = params.toString() ? `?${params.toString()}` : '';
+        const res = await fetch(`${apiFileUrl}${queryStr}`, {
+          method: 'GET',
+          headers: this.getAuthHeaders()
+        });
+        if (res.ok) {
+          const blob = await res.blob();
+          return URL.createObjectURL(blob);
+        }
+      } catch (e) {
+        console.warn('後端私有檔案下載備援:', e);
+      }
+    }
+
+    // 2. 外部直連網址
+    if (rawUrl && !rawUrl.startsWith('idb://') && !rawUrl.startsWith('data:') && !rawUrl.startsWith('/api/')) {
       return rawUrl;
     }
 
-    // 2. 直接內嵌的 DataURL
+    // 3. 直接內嵌的 DataURL
     if (rawData && rawData.startsWith('data:')) {
       return this.dataUrlToBlobUrl(rawData);
     }
 
-    // 3. 從本機 IndexedDB 高速讀取
+    // 4. 從本機 IndexedDB 讀取
     const candidateKeys = [];
     if (rawData && rawData.startsWith('idb://')) {
       candidateKeys.push(rawData.replace('idb://', ''));
@@ -670,7 +822,7 @@ class KennyDataStore {
       }
     }
 
-    // 4. 若在另一台電腦開啟（本機 IndexedDB 尚無此大檔案），自動從雲端分片重組並快取至本機 IndexedDB
+    // 5. 從分片雲端頻道重組下載
     if (
       (Array.isArray(fileObjOrItem.chunkUrls) && fileObjOrItem.chunkUrls.length > 0) ||
       fileObjOrItem.cloudFileTopic
@@ -756,7 +908,7 @@ class KennyDataStore {
   }
 
   // --------------------------------------------------------------------------
-  // 內建免設定「跨電腦自動雲端同步引擎 (Auto Cloud Sync)」
+  // 跨電腦自動雲端同步引擎（優先同步至 Render + Supabase Private Storage 後端）
   // --------------------------------------------------------------------------
   scheduleAutoCloudPush() {
     if (this.syncTimer) clearTimeout(this.syncTimer);
@@ -764,14 +916,12 @@ class KennyDataStore {
       this.pushAllLocalToCloud().catch((err) => {
         console.warn('背景自動雲端同步略過:', err);
       });
-    }, 350);
+    }, 300);
   }
 
   async pushAllLocalToCloud() {
     const now = this.touchUpdatedAt();
 
-    // 確保同步快照中不包含超過 160KB 的原始 Base64 字串（大型檔案已透過分片雲端頻道與 IndexedDB 儲存）
-    // 徹底根絕 HTTP 413 Request Entity Too Large 錯誤
     const slimVaultItems = this.getVaultItems().map((item) => {
       const copy = { ...item };
       if (copy.file_data && copy.file_data.length > 160000 && !copy.file_data.startsWith('idb://')) {
@@ -794,7 +944,7 @@ class KennyDataStore {
     });
 
     const snapshot = {
-      version: '2.1.0',
+      version: '3.0.0',
       updatedAt: now,
       clientId: this.clientInstanceId,
       deleted_ids: this.getDeletedIds(),
@@ -808,35 +958,39 @@ class KennyDataStore {
       strategy_pages: this.getStrategies()
     };
 
-    // 1. 推送至內建免設定雲端同步頻道 (CORS Simple POST)
     const jsonStr = JSON.stringify(snapshot);
-    const res = await fetch(this.AUTO_CLOUD_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'text/plain; charset=utf-8'
-      },
-      body: jsonStr
-    });
+    let backendSynced = false;
 
-    if (!res.ok) {
-      throw new Error(`雲端同步回應狀態碼: ${res.status}`);
+    // 1. 優先推送至 Render + Supabase Private Storage 後端 API (/api/state/sync)
+    try {
+      const backendRes = await fetch('/api/state/sync', {
+        method: 'POST',
+        headers: this.getAuthHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
+        body: jsonStr
+      });
+      if (backendRes.ok) {
+        const merged = await backendRes.json();
+        this.backendAvailable = true;
+        this.backendStorageType = merged.storage || this.backendStorageType;
+        this.cloudMode = 'render_backend';
+        backendSynced = true;
+      }
+    } catch (e) {
+      // 非後端環境時繼續使用跨機雲端頻道
     }
 
-    // 2. 若亦有設定 Supabase，同步寫入 Supabase
-    if (this.cloudMode === 'supabase' && this.supabase) {
-      await Promise.all([
-        snapshot.vault_items.length > 0
-          ? this.supabase.from('vault_items').upsert(snapshot.vault_items)
-          : Promise.resolve(),
-        snapshot.strategy_pages.length > 0
-          ? this.supabase.from('strategy_pages').upsert(snapshot.strategy_pages)
-          : Promise.resolve(),
-        this.supabase.from('app_settings').upsert({
-          key: 'domains',
-          value: snapshot.domains,
-          updated_at: now
-        })
-      ]);
+    // 2. 同步備份至跨裝置雲端頻道 (供 GitHub Pages 與跨網段備援)
+    try {
+      const res = await fetch(this.AUTO_CLOUD_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        body: jsonStr
+      });
+      if (!res.ok && !backendSynced) {
+        throw new Error(`雲端同步回應狀態碼: ${res.status}`);
+      }
+    } catch (err) {
+      if (!backendSynced) throw err;
     }
 
     return {
@@ -849,17 +1003,37 @@ class KennyDataStore {
   async fetchLatestAutoCloudSnapshot() {
     let bestSnapshot = null;
 
-    // 來源 A：先讀取 GitHub 儲存庫內的 cloud_db.json 基準檔
+    // 來源 0：優先向 Render + Supabase Private Storage 後端伺服器讀取最新狀態 (/api/state)
     try {
-      const ghRes = await fetch(`./cloud_db.json?t=${Date.now()}`, { cache: 'no-store' });
-      if (ghRes.ok) {
-        const ghData = await ghRes.json();
-        if (ghData && Array.isArray(ghData.vault_items) && Array.isArray(ghData.strategy_pages)) {
-          bestSnapshot = ghData;
+      const apiRes = await fetch(`/api/state?t=${Date.now()}`, {
+        method: 'GET',
+        headers: this.getAuthHeaders(),
+        cache: 'no-store'
+      });
+      if (apiRes.ok) {
+        const apiData = await apiRes.json();
+        if (apiData && apiData.ok && Array.isArray(apiData.vault_items)) {
+          this.backendAvailable = true;
+          this.backendStorageType = apiData.storage || 'local';
+          this.cloudMode = 'render_backend';
+          bestSnapshot = apiData;
         }
       }
     } catch (e) {
-      // 略過
+      // 非後端環境
+    }
+
+    // 來源 A：讀取 GitHub 儲存庫內的 cloud_db.json 基準檔
+    if (!bestSnapshot) {
+      try {
+        const ghRes = await fetch(`./cloud_db.json?t=${Date.now()}`, { cache: 'no-store' });
+        if (ghRes.ok) {
+          const ghData = await ghRes.json();
+          if (ghData && Array.isArray(ghData.vault_items) && Array.isArray(ghData.strategy_pages)) {
+            bestSnapshot = ghData;
+          }
+        }
+      } catch (e) {}
     }
 
     // 來源 B：讀取內建即時雲端同步頻道最新快照
@@ -874,7 +1048,6 @@ class KennyDataStore {
           .map((l) => l.trim())
           .filter(Boolean);
 
-        // 由最新往回找第一筆有效快照
         for (let i = lines.length - 1; i >= 0; i--) {
           try {
             const msg = JSON.parse(lines[i]);
@@ -898,7 +1071,7 @@ class KennyDataStore {
               if (
                 !bestSnapshot ||
                 !bestSnapshot.updatedAt ||
-                new Date(candidate.updatedAt) >= new Date(bestSnapshot.updatedAt)
+                new Date(candidate.updatedAt) > new Date(bestSnapshot.updatedAt)
               ) {
                 bestSnapshot = candidate;
               }
@@ -909,15 +1082,12 @@ class KennyDataStore {
           }
         }
       }
-    } catch (e) {
-      console.warn('讀取即時雲端頻道略過:', e);
-    }
+    } catch (e) {}
 
     return bestSnapshot;
   }
 
-  // 智慧合併雲端與本機資料（確保本機剛上傳的大檔案或新增項目絕不會被舊快照覆蓋消失）
-  applySnapshotToLocal(snapshot, force = false) {
+  applySnapshotToLocal(snapshot) {
     if (!snapshot) return false;
 
     const deletedSet = new Set([
@@ -933,7 +1103,6 @@ class KennyDataStore {
 
     let localHasUnsyncedChanges = false;
 
-    // 1. 智慧合併 Vault Items
     if (Array.isArray(snapshot.vault_items)) {
       const localItems = this.getVaultItems();
       const mergedMap = new Map();
@@ -948,7 +1117,6 @@ class KennyDataStore {
         if (!localItem || !localItem.id || deletedSet.has(localItem.id)) return;
         const remoteItem = mergedMap.get(localItem.id);
         if (!remoteItem) {
-          // 本機剛新增、尚未出現在雲端快照的項目 -> 完整保留！
           mergedMap.set(localItem.id, localItem);
           localHasUnsyncedChanges = true;
         } else {
@@ -969,7 +1137,6 @@ class KennyDataStore {
       this.saveVaultItemsLocal(mergedList);
     }
 
-    // 2. 智慧合併 Strategy Pages
     if (Array.isArray(snapshot.strategy_pages)) {
       const localStrats = this.getStrategies();
       const stratMap = new Map();
@@ -1010,7 +1177,6 @@ class KennyDataStore {
       this.touchUpdatedAt(snapshot.updatedAt);
     }
 
-    // 若本機有比雲端更新的項目，合併後自動補推上雲端
     if (localHasUnsyncedChanges) {
       this.scheduleAutoCloudPush();
     }
@@ -1019,32 +1185,8 @@ class KennyDataStore {
   }
 
   async syncFromCloud(force = false) {
-    // 若使用者有設定自己的 Supabase，優先從 Supabase 同步
-    if (this.cloudMode === 'supabase' && this.supabase) {
-      const [vaultRes, stratRes, domainRes] = await Promise.all([
-        this.supabase.from('vault_items').select('*').order('created_at', { ascending: false }),
-        this.supabase.from('strategy_pages').select('*').order('updated_at', { ascending: false }),
-        this.supabase.from('app_settings').select('*').eq('key', 'domains').maybeSingle()
-      ]);
+    await this.probeBackendHealth();
 
-      if (!vaultRes.error && !stratRes.error) {
-        if (Array.isArray(vaultRes.data) && vaultRes.data.length > 0) {
-          this.saveVaultItemsLocal(vaultRes.data);
-        }
-        if (Array.isArray(stratRes.data) && stratRes.data.length > 0) {
-          this.saveStrategiesLocal(stratRes.data);
-        }
-        if (domainRes.data && Array.isArray(domainRes.data.value)) {
-          localStorage.setItem(this.STORAGE_KEYS.DOMAINS, JSON.stringify(domainRes.data.value));
-        }
-        return {
-          vaultCount: (vaultRes.data || []).length,
-          strategyCount: (stratRes.data || []).length
-        };
-      }
-    }
-
-    // 預設從內建跨裝置雲端頻道 + GitHub cloud_db.json 同步最新資料
     const snapshot = await this.fetchLatestAutoCloudSnapshot();
     if (snapshot) {
       this.applySnapshotToLocal(snapshot, force);
@@ -1055,12 +1197,41 @@ class KennyDataStore {
       };
     }
 
-    // 若雲端尚無第一筆快照，自動將目前預設/本機資料初始化推送上雲端
     return await this.pushAllLocalToCloud();
   }
 
-  // 啟動即時跨電腦監聽（當另一台電腦儲存時，本機畫面即時自動更新）
   startRealtimeListener(onRemoteUpdateCallback) {
+    // 1. 若處於 Render 後端環境，監聽後端原生 SSE (/api/events)
+    if (this.backendSseConnection) {
+      try {
+        this.backendSseConnection.close();
+      } catch (e) {}
+    }
+    try {
+      this.backendSseConnection = new EventSource('/api/events');
+      this.backendSseConnection.onmessage = async (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          if (data && data.type === 'state_updated') {
+            const apiRes = await fetch(`/api/state?t=${Date.now()}`, {
+              headers: this.getAuthHeaders(),
+              cache: 'no-store'
+            });
+            if (apiRes.ok) {
+              const snapshot = await apiRes.json();
+              if (snapshot && snapshot.ok) {
+                this.applySnapshotToLocal(snapshot);
+                if (typeof onRemoteUpdateCallback === 'function') {
+                  onRemoteUpdateCallback(snapshot);
+                }
+              }
+            }
+          }
+        } catch (e) {}
+      };
+    } catch (e) {}
+
+    // 2. 同時維持跨網段雲端頻道 SSE 監聽
     if (this.sseConnection) {
       try {
         this.sseConnection.close();
@@ -1085,18 +1256,14 @@ class KennyDataStore {
             snapshot.clientId !== this.clientInstanceId &&
             Array.isArray(snapshot.vault_items)
           ) {
-            const applied = this.applySnapshotToLocal(snapshot, true);
+            const applied = this.applySnapshotToLocal(snapshot);
             if (applied && typeof onRemoteUpdateCallback === 'function') {
               onRemoteUpdateCallback(snapshot);
             }
           }
-        } catch (e) {
-          // 略過非同步封包
-        }
+        } catch (e) {}
       };
-    } catch (e) {
-      console.warn('SSE 即時監聽略過:', e);
-    }
+    } catch (e) {}
   }
 
   // --------------------------------------------------------------------------
@@ -1107,7 +1274,6 @@ class KennyDataStore {
     const params = new URLSearchParams();
     params.set('share', strategy.slug || strategy.id);
 
-    // 同時附上輕量攜帶式封包作為離線/秒開備援
     const allVault = this.getVaultItems();
     const linkedVault = (strategy.linked_items || [])
       .map((id) => allVault.find((v) => v.id === id))
@@ -1137,19 +1303,69 @@ class KennyDataStore {
       if (encoded.length < 6000) {
         params.set('pkg', encoded);
       }
-    } catch (e) {
-      console.warn('封包編碼略過', e);
-    }
+    } catch (e) {}
 
     return `${baseUrl}?${params.toString()}`;
   }
 
-  async fetchSharedStrategyFromUrl() {
+  async fetchSharedStrategyFromUrl(visitorPasscode = '') {
     const params = new URLSearchParams(window.location.search);
     const shareSlug = params.get('share');
     if (!shareSlug) return null;
 
-    // 1. 先從內建跨裝置雲端同步最新狀態（確保主任/老師點開連結時看到最新修改）
+    this.activeShareContext = {
+      slug: shareSlug,
+      passcode: visitorPasscode || ''
+    };
+
+    // 1. 優先向 Render 後端查詢單頁分享 (/api/share/:slug)
+    try {
+      const q = visitorPasscode ? `?passcode=${encodeURIComponent(visitorPasscode)}` : '';
+      const res = await fetch(`/api/share/${encodeURIComponent(shareSlug)}${q}`, {
+        headers: this.getAuthHeaders(),
+        cache: 'no-store'
+      });
+      if (res.status === 403) {
+        const data = await res.json();
+        return {
+          strategy: {
+            slug: shareSlug,
+            title: data.title || '私人策略分頁',
+            share_mode: 'private'
+          },
+          linkedVault: [],
+          schoolName: data.schoolName || this.config.schoolName,
+          principalName: data.principalName || this.config.principalName
+        };
+      }
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.ok) {
+          if (data.locked) {
+            return {
+              strategy: {
+                id: shareSlug,
+                slug: data.slug || shareSlug,
+                title: data.title,
+                share_mode: 'passcode',
+                passcode: '__SERVER_PROTECTED__'
+              },
+              linkedVault: [],
+              schoolName: data.schoolName || this.config.schoolName,
+              principalName: data.principalName || this.config.principalName
+            };
+          }
+          return {
+            strategy: data.strategy,
+            linkedVault: data.linkedVault || [],
+            schoolName: data.schoolName || this.config.schoolName,
+            principalName: data.principalName || this.config.principalName
+          };
+        }
+      }
+    } catch (e) {}
+
+    // 2. 從跨裝置雲端同步最新狀態
     try {
       const latestSnapshot = await this.fetchLatestAutoCloudSnapshot();
       if (latestSnapshot && Array.isArray(latestSnapshot.strategy_pages)) {
@@ -1173,11 +1389,9 @@ class KennyDataStore {
           };
         }
       }
-    } catch (e) {
-      console.warn('讀取雲端分享分頁備援:', e);
-    }
+    } catch (e) {}
 
-    // 2. 檢查網址是否自帶攜帶式封包 (pkg)
+    // 3. 檢查網址是否自帶攜帶式封包 (pkg)
     const pkg = params.get('pkg');
     if (pkg) {
       try {
@@ -1190,12 +1404,10 @@ class KennyDataStore {
             principalName: decoded.principal || this.config.principalName
           };
         }
-      } catch (e) {
-        console.warn('解析分享封包失敗:', e);
-      }
+      } catch (e) {}
     }
 
-    // 3. 從目前瀏覽器資料庫尋找
+    // 4. 從目前瀏覽器資料庫尋找
     const strategies = this.getStrategies();
     const found = strategies.find((s) => s.slug === shareSlug || s.id === shareSlug);
     if (found) {
@@ -1219,7 +1431,7 @@ class KennyDataStore {
   // --------------------------------------------------------------------------
   exportFullBackupJson() {
     const backup = {
-      version: '2.1.0',
+      version: '3.0.0',
       updatedAt: this.getLastUpdatedAt(),
       exportedAt: new Date().toISOString(),
       config: {

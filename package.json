@@ -1,0 +1,14 @@
+{
+  "name": "kenny-database-cloud",
+  "version": "3.0.0",
+  "description": "KennyDatabase - 國小校長個人知識庫與治校策略系統（Render + Supabase Private Storage 多機即時同步版）",
+  "type": "module",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node tests/cloud-storage-recovery.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
