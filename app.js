@@ -2450,21 +2450,25 @@ CREATE POLICY "Public Access kenny-vault-files" ON storage.objects FOR ALL USING
       .replace(/&apos;/g, "'");
   }
 
-  async extractTextFromArrayBuffer(arrayBuffer, fileName = '', mimeType = '') {
+  async extractTextFromArrayBuffer(arrayBuffer, fileName = '', mimeType = '', onStatus = null) {
     if (!arrayBuffer || arrayBuffer.byteLength === 0) return '';
     const lowerName = String(fileName || '').toLowerCase();
     const lowerMime = String(mimeType || '').toLowerCase();
     const MAX_CHARS = 45000;
 
     try {
-      // 1. 解析 PDF 檔案 (.pdf) — 使用 PDF.js 逐頁提取真實文字內容
+      // 1. 解析 PDF 檔案 (.pdf) — 啟用繁體中文 CMap 字型映射，逐頁提取真實文字內容
       if (lowerName.endsWith('.pdf') || lowerMime.includes('pdf')) {
         if (!window.pdfjsLib) {
           console.warn('PDF.js 尚未載入');
           return '';
         }
         const loadingTask = window.pdfjsLib.getDocument({
-          data: new Uint8Array(arrayBuffer)
+          data: new Uint8Array(arrayBuffer),
+          cMapUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/cmaps/',
+          cMapPacked: true,
+          standardFontDataUrl:
+            'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/standard_fonts/'
         });
         const pdf = await loadingTask.promise;
         const maxPages = Math.min(pdf.numPages, 60);
@@ -2472,6 +2476,9 @@ CREATE POLICY "Public Access kenny-vault-files" ON storage.objects FOR ALL USING
         let totalExtractedChars = 0;
 
         for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
+          if (typeof onStatus === 'function') {
+            onStatus(`正在解析 PDF「${fileName}」第 ${pageNum} / ${pdf.numPages} 頁...`);
+          }
           const page = await pdf.getPage(pageNum);
           const textContent = await page.getTextContent();
           const pageStr = (textContent.items || [])
@@ -2594,7 +2601,7 @@ CREATE POLICY "Public Access kenny-vault-files" ON storage.objects FOR ALL USING
     }
   }
 
-  async extractTextFromStoredFileTarget(fileTarget) {
+  async extractTextFromStoredFileTarget(fileTarget, onStatus = null) {
     if (!fileTarget) return '';
     if (fileTarget.extracted_text && fileTarget.extracted_text.length > 5) {
       return fileTarget.extracted_text;
@@ -2608,15 +2615,19 @@ CREATE POLICY "Public Access kenny-vault-files" ON storage.objects FOR ALL USING
     }
 
     try {
-      const href = await this.store.resolveFileDownloadHref(fileTarget);
-      if (!href) return '';
-      const res = await fetch(href);
-      if (!res.ok) return '';
-      const arrayBuffer = await res.arrayBuffer();
+      const fileName = fileTarget.name || fileTarget.file_name || '附件檔案';
+      if (typeof onStatus === 'function') {
+        onStatus(`正在從儲存庫讀取檔案「${fileName}」...`);
+      }
+      const arrayBuffer = await this.store.resolveFileArrayBuffer(fileTarget);
+      if (!arrayBuffer || arrayBuffer.byteLength === 0) {
+        return `（⚠️ 無法讀取「${fileName}」的原始檔案內容：此筆資料建立於串接 Supabase 雲端硬碟之前，原始檔案未保存在雲端。請點選此筆資料按「➕ 選擇並加入檔案」重新上傳一次該檔案，系統即可永久保存至 Supabase 並自動解析全文！）`;
+      }
       const extracted = await this.extractTextFromArrayBuffer(
         arrayBuffer,
-        fileTarget.name || fileTarget.file_name || '',
-        fileTarget.type || fileTarget.file_type || ''
+        fileName,
+        fileTarget.type || fileTarget.file_type || '',
+        onStatus
       );
       if (extracted) {
         fileTarget.extracted_text = extracted;
@@ -2671,8 +2682,8 @@ CREATE POLICY "Public Access kenny-vault-files" ON storage.objects FOR ALL USING
     const statusTextEl = document.getElementById('geminiFileAttachmentStatusText');
     const launchBtn = document.getElementById('geminiLaunchBtn');
     const fileBar = document.getElementById('geminiFileAttachmentBar');
+    const previewEl = document.getElementById('geminiPromptPreview');
 
-    // 檢查是否有任何檔案尚未提取文字
     const needsExtraction = entriesWithFiles.some((e) =>
       e.fileTargets.some((f) => !f.extracted_text)
     );
@@ -2682,37 +2693,50 @@ CREATE POLICY "Public Access kenny-vault-files" ON storage.objects FOR ALL USING
     if (needsExtraction) {
       if (statusTextEl) {
         statusTextEl.innerHTML =
-          '⏳ <strong>正在自動讀取並解析 PDF / 簡報 / 文件檔案的具體內文...</strong>（完成後將自動帶入下方預覽區）';
+          '⏳ <strong>正在自動檢視並解析 PDF / 簡報 / 文件檔案的具體內文...</strong>（完成後將自動寫入下方預覽區並複製）';
+      }
+      if (previewEl) {
+        previewEl.value =
+          '⏳ 正在自動檢視並解析您所選檔案（PDF / 簡報 / Word）的每一頁具體內文，請稍候約 1～2 秒...\n\n' +
+          previewEl.value;
       }
       if (launchBtn) {
         launchBtn.disabled = true;
-        launchBtn.textContent = '⏳ 正在解析 PDF / 檔案內文...';
+        launchBtn.textContent = '⏳ 正在解析檔案內文...';
       }
     }
 
     let totalCharsExtracted = 0;
     let totalFilesExtracted = 0;
+    let missingCloudBinaryCount = 0;
 
     for (const entry of entriesWithFiles) {
       const decodedBlocks = [];
       let updatedParent = false;
 
       for (const f of entry.fileTargets) {
-        const text = await this.extractTextFromStoredFileTarget(f);
+        const text = await this.extractTextFromStoredFileTarget(f, (progressMsg) => {
+          if (statusTextEl) {
+            statusTextEl.innerHTML = `⏳ <strong>${this.escapeHtml(progressMsg)}</strong>`;
+          }
+        });
         if (text) {
           decodedBlocks.push(`- 📄 檔案具體內文全文解析（${f.name}）：\n${text}`);
-          totalCharsExtracted += text.length;
-          totalFilesExtracted++;
-          updatedParent = true;
+          if (text.includes('⚠️ 無法讀取')) {
+            missingCloudBinaryCount++;
+          } else {
+            totalCharsExtracted += text.length;
+            totalFilesExtracted++;
+            updatedParent = true;
+          }
         }
       }
 
       if (decodedBlocks.length > 0) {
         entry.text = `${entry.baseText || entry.text}\n${decodedBlocks.join('\n\n')}`;
-        this.rebuildGeminiPromptPreview();
       }
 
-      // 將解析出的 PDF/PPTX 內文快取回該筆知識庫項目，下次開啟 0 秒完成
+      // 將解析出的 PDF/PPTX 內文快取回該筆知識庫項目並同步至雲端，下次開啟 0 秒完成
       if (updatedParent && entry.parentItemId) {
         const vaultItem = this.store
           .getVaultItems()
@@ -2726,9 +2750,19 @@ CREATE POLICY "Public Access kenny-vault-files" ON storage.objects FOR ALL USING
               }
             });
           }
-          this.store.saveVaultItemsLocal(this.store.getVaultItems());
+          this.store.upsertVaultItem(vaultItem).catch(() => {});
         }
       }
+    }
+
+    // 重新組合完整預覽文字（包含剛剛提取出的 PDF/PPTX 具體內文）
+    this.rebuildGeminiPromptPreview();
+
+    // 自動將包含檔案具體內文的最新完整提示詞複製到剪貼簿
+    if (previewEl && previewEl.value) {
+      try {
+        await navigator.clipboard.writeText(previewEl.value);
+      } catch (e) {}
     }
 
     if (launchBtn) {
@@ -2738,7 +2772,10 @@ CREATE POLICY "Public Access kenny-vault-files" ON storage.objects FOR ALL USING
 
     if (statusTextEl) {
       if (totalCharsExtracted > 0) {
-        statusTextEl.innerHTML = `✅ <strong>已成功解析 ${totalFilesExtracted} 個 PDF／附件檔案的具體內文（共 ${totalCharsExtracted.toLocaleString()} 字）並帶入下方預覽區！</strong> 點擊右下角紅色按鈕後，在 Gemini 直接按 <code>Ctrl+V</code> 即可貼上完整檔案內文。`;
+        statusTextEl.innerHTML = `✅ <strong>已成功檢視並提取 ${totalFilesExtracted} 個檔案的具體內文（共 ${totalCharsExtracted.toLocaleString()} 字）至下方完整內容中，並已自動複製到剪貼簿！</strong>`;
+      } else if (missingCloudBinaryCount > 0) {
+        statusTextEl.innerHTML =
+          '⚠️ <strong>此舊檔案建立於綁定 Supabase 之前，雲端尚無其原始二進位檔。</strong> 請在此筆資料點擊「➕ 選擇並加入檔案」重新上傳一次，即可自動解析全文！';
       } else {
         statusTextEl.innerHTML =
           '📎 已勾選項目包含檔案附件（若為純圖片或特殊格式檔案，可點擊右側按鈕下載後拖曳至 Gemini 對話框）';
@@ -2795,7 +2832,9 @@ CREATE POLICY "Public Access kenny-vault-files" ON storage.objects FOR ALL USING
 
   rebuildGeminiPromptPreview() {
     const checkedEntries = (this.geminiEntries || []).filter((e) => e.checked);
-    const hasFileChecked = checkedEntries.some((e) => !!e.vaultFileId);
+    const hasFileChecked = checkedEntries.some(
+      (e) => !!e.vaultFileId || (Array.isArray(e.fileTargets) && e.fileTargets.length > 0)
+    );
     const fileBar = document.getElementById('geminiFileAttachmentBar');
     if (fileBar) {
       fileBar.style.display = hasFileChecked ? 'flex' : 'none';

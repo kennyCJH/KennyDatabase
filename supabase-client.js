@@ -802,6 +802,123 @@ class KennyDataStore {
     }
   }
 
+  dataUrlToUint8Array(dataUrl) {
+    if (!dataUrl || !dataUrl.startsWith('data:')) return null;
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx < 0) return null;
+    const meta = dataUrl.slice(0, commaIdx);
+    const payload = dataUrl.slice(commaIdx + 1);
+    if (meta.includes(';base64')) {
+      const binary = atob(payload);
+      const len = binary.length;
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      return bytes;
+    } else {
+      const text = decodeURIComponent(payload);
+      return new TextEncoder().encode(text);
+    }
+  }
+
+  async resolveFileArrayBuffer(fileObjOrItem) {
+    if (!fileObjOrItem) return null;
+    const rawUrl = fileObjOrItem.url || '';
+    const rawData = fileObjOrItem.data || fileObjOrItem.file_data || '';
+
+    // 1. 直接內嵌的 DataURL
+    if (rawData && rawData.startsWith('data:')) {
+      const bytes = this.dataUrlToUint8Array(rawData);
+      if (bytes) return bytes.buffer;
+    }
+
+    // 2. 從本機 IndexedDB 高速讀取（優先於網路請求）
+    const candidateKeys = [];
+    if (rawData && rawData.startsWith('idb://')) {
+      candidateKeys.push(rawData.replace('idb://', ''));
+    }
+    if (fileObjOrItem.id) {
+      candidateKeys.push(fileObjOrItem.id);
+      if (!fileObjOrItem.id.startsWith('file_')) {
+        candidateKeys.push(`file_${fileObjOrItem.id}`);
+        candidateKeys.push(`item_${fileObjOrItem.id}`);
+      }
+    }
+
+    for (const key of candidateKeys) {
+      const fromIdb = await this.getFileBlobFromIdb(key);
+      if (fromIdb && fromIdb.startsWith('data:')) {
+        const bytes = this.dataUrlToUint8Array(fromIdb);
+        if (bytes) return bytes.buffer;
+      }
+    }
+
+    // 3. 若為後端私有儲存路由 (/api/files/:fileId)
+    const apiFileUrl =
+      rawUrl && rawUrl.startsWith('/api/files/')
+        ? rawUrl
+        : fileObjOrItem.objectPath && fileObjOrItem.id
+        ? `/api/files/${fileObjOrItem.id}`
+        : '';
+
+    if (apiFileUrl) {
+      try {
+        const params = new URLSearchParams();
+        if (this.activeShareContext && this.activeShareContext.slug) {
+          params.set('share', this.activeShareContext.slug);
+          if (this.activeShareContext.passcode) {
+            params.set('passcode', this.activeShareContext.passcode);
+          }
+        }
+        const queryStr = params.toString() ? `?${params.toString()}` : '';
+        const res = await fetch(`${apiFileUrl}${queryStr}`, {
+          method: 'GET',
+          headers: this.getAuthHeaders()
+        });
+        if (res.ok) {
+          return await res.arrayBuffer();
+        }
+      } catch (e) {
+        console.warn('後端私有檔案讀取備援:', e);
+      }
+    }
+
+    // 4. 外部直連網址（如 Supabase Storage https://...，忽略已失效的舊版 blob: 網址）
+    if (
+      rawUrl &&
+      !rawUrl.startsWith('idb://') &&
+      !rawUrl.startsWith('data:') &&
+      !rawUrl.startsWith('/api/') &&
+      !rawUrl.startsWith('blob:')
+    ) {
+      try {
+        const res = await fetch(rawUrl);
+        if (res.ok) {
+          return await res.arrayBuffer();
+        }
+      } catch (e) {
+        console.warn('讀取外部雲端檔案網址失敗:', e);
+      }
+    }
+
+    // 5. 從分片雲端頻道重組下載
+    if (
+      (Array.isArray(fileObjOrItem.chunkUrls) && fileObjOrItem.chunkUrls.length > 0) ||
+      fileObjOrItem.cloudFileTopic
+    ) {
+      const downloadedDataUrl = await this.downloadLargeFileFromCloudChunks(fileObjOrItem);
+      if (downloadedDataUrl && downloadedDataUrl.startsWith('data:')) {
+        const cacheKey = candidateKeys[0] || fileObjOrItem.id || `file_${Date.now()}`;
+        await this.saveFileBlobToIdb(cacheKey, downloadedDataUrl);
+        const bytes = this.dataUrlToUint8Array(downloadedDataUrl);
+        if (bytes) return bytes.buffer;
+      }
+    }
+
+    return null;
+  }
+
   async resolveFileDownloadHref(fileObjOrItem) {
     if (!fileObjOrItem) return '';
     const rawUrl = fileObjOrItem.url || '';
@@ -838,8 +955,14 @@ class KennyDataStore {
       }
     }
 
-    // 2. 外部直連網址
-    if (rawUrl && !rawUrl.startsWith('idb://') && !rawUrl.startsWith('data:') && !rawUrl.startsWith('/api/')) {
+    // 2. 外部直連網址（排除舊版失效的 blob: 暫存網址）
+    if (
+      rawUrl &&
+      !rawUrl.startsWith('idb://') &&
+      !rawUrl.startsWith('data:') &&
+      !rawUrl.startsWith('/api/') &&
+      !rawUrl.startsWith('blob:')
+    ) {
       return rawUrl;
     }
 
