@@ -142,6 +142,15 @@ class KennyApp {
     this.renderWorkspace();
   }
 
+  isMeetingItem(item) {
+    if (!item) return false;
+    return (
+      Boolean(item.is_meeting) ||
+      item.domain === 'meeting' ||
+      (Array.isArray(item.tags) && item.tags.includes('會議研習資料'))
+    );
+  }
+
   // --------------------------------------------------------------------------
   // 左側導覽欄渲染
   // --------------------------------------------------------------------------
@@ -153,14 +162,19 @@ class KennyApp {
     // 計算數量徽章
     const inboxCount = vaultItems.filter((i) => i.is_inbox).length;
     const starredCount = vaultItems.filter((i) => i.is_starred).length;
+    const meetingCount = vaultItems.filter((i) => this.isMeetingItem(i)).length;
     document.getElementById('badgeInbox').textContent = inboxCount;
     document.getElementById('badgeAllVault').textContent = vaultItems.length;
     document.getElementById('badgeStarred').textContent = starredCount;
+    const badgeMeetingEl = document.getElementById('badgeMeeting');
+    if (badgeMeetingEl) badgeMeetingEl.textContent = meetingCount;
 
     // 啟用狀態切換
     document.getElementById('navInbox').classList.toggle('active', this.currentNav === 'inbox');
     document.getElementById('navAllVault').classList.toggle('active', this.currentNav === 'all');
     document.getElementById('navStarred').classList.toggle('active', this.currentNav === 'starred');
+    const navMeetingEl = document.getElementById('navMeeting');
+    if (navMeetingEl) navMeetingEl.classList.toggle('active', this.currentNav === 'meeting');
 
     // 渲染第二層：校務六大核心領域
     const domainListEl = document.getElementById('domainNavList');
@@ -241,6 +255,7 @@ class KennyApp {
     let filtered = allItems.filter((item) => {
       if (this.currentNav === 'inbox') return item.is_inbox;
       if (this.currentNav === 'starred') return item.is_starred;
+      if (this.currentNav === 'meeting') return this.isMeetingItem(item);
       if (this.currentNav.startsWith('domain:')) {
         const domId = this.currentNav.replace('domain:', '');
         return item.domain === domId;
@@ -254,6 +269,9 @@ class KennyApp {
     } else if (this.currentNav === 'starred') {
       title = '⭐ 星號重點標記';
       subtitle = '優先關注的高價值校務參考資料';
+    } else if (this.currentNav === 'meeting') {
+      title = '📑 會議研習資料';
+      subtitle = '校長會議、處室會報、研習講義、公文簡報與參訪交流資料彙整';
     } else if (this.currentNav.startsWith('domain:')) {
       const domId = this.currentNav.replace('domain:', '');
       defaultDomainForCapture = domId;
@@ -539,6 +557,8 @@ class KennyApp {
     if (!raw) return;
 
     const isUrl = /^https?:\/\/\S+$/i.test(raw);
+    const isInMeetingView = this.currentNav === 'meeting';
+    const quickTags = isInMeetingView ? ['快速收集', '會議研習資料'] : ['快速收集'];
     const newItem = {
       id: 'item_' + Date.now(),
       type: isUrl ? 'link' : 'snippet',
@@ -551,8 +571,9 @@ class KennyApp {
       file_data: '',
       files: [],
       domain: domainSelect ? domainSelect.value : 'vision',
-      tags: ['快速收集'],
+      tags: quickTags,
       is_starred: false,
+      is_meeting: isInMeetingView,
       is_inbox: this.currentNav === 'inbox'
     };
 
@@ -587,6 +608,8 @@ class KennyApp {
         chunkUrls: uploaded.chunkUrls || [],
         totalChunks: uploaded.totalChunks || 1
       };
+      const isInMeetingView = this.currentNav === 'meeting';
+      const fileTags = isInMeetingView ? ['檔案附件', '會議研習資料'] : ['檔案附件'];
       const newItem = {
         id: 'item_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
         type: 'file',
@@ -599,8 +622,9 @@ class KennyApp {
         file_data: uploaded.file_data || '',
         files: [fileEntry],
         domain: domainSelect ? domainSelect.value : 'vision',
-        tags: ['檔案附件'],
+        tags: fileTags,
         is_starred: false,
+        is_meeting: isInMeetingView,
         is_inbox: this.currentNav === 'inbox'
       };
       await this.store.upsertVaultItem(newItem);
@@ -707,6 +731,8 @@ class KennyApp {
       domSelect.value = item.domain || domains[0].id;
       document.getElementById('vaultItemTags').value = (item.tags || []).join(', ');
       document.getElementById('vaultItemStarred').checked = !!item.is_starred;
+      const meetingChk = document.getElementById('vaultItemMeeting');
+      if (meetingChk) meetingChk.checked = this.isMeetingItem(item);
       document.getElementById('vaultItemInbox').checked = !!item.is_inbox;
     } else {
       document.getElementById('vaultModalTitle').textContent = '新增資料至校長知識庫';
@@ -721,6 +747,8 @@ class KennyApp {
       }
       document.getElementById('vaultItemTags').value = '';
       document.getElementById('vaultItemStarred').checked = false;
+      const meetingChk = document.getElementById('vaultItemMeeting');
+      if (meetingChk) meetingChk.checked = this.currentNav === 'meeting';
       document.getElementById('vaultItemInbox').checked = this.currentNav === 'inbox';
     }
 
@@ -1056,11 +1084,19 @@ class KennyApp {
       url = '';
     }
 
-    const tags = document
+    let tags = document
       .getElementById('vaultItemTags')
       .value.split(/[,，]/)
       .map((t) => t.replace(/^#/, '').trim())
       .filter(Boolean);
+
+    const meetingChk = document.getElementById('vaultItemMeeting');
+    const isMeeting = meetingChk ? meetingChk.checked : false;
+    if (isMeeting && !tags.includes('會議研習資料')) {
+      tags.push('會議研習資料');
+    } else if (!isMeeting) {
+      tags = tags.filter((t) => t !== '會議研習資料');
+    }
 
     const item = {
       ...existing,
@@ -1080,6 +1116,7 @@ class KennyApp {
       domain: document.getElementById('vaultItemDomain').value,
       tags,
       is_starred: document.getElementById('vaultItemStarred').checked,
+      is_meeting: isMeeting,
       is_inbox: document.getElementById('vaultItemInbox').checked
     };
 

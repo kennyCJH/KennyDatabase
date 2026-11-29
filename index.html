@@ -102,6 +102,13 @@
             </div>
             <span id="badgeStarred" class="nav-badge">0</span>
           </div>
+          <div id="navMeeting" class="nav-item" onclick="app.setNavigation('meeting')">
+            <div class="nav-item-left">
+              <span>📑</span>
+              <span class="nav-item-label">會議研習資料</span>
+            </div>
+            <span id="badgeMeeting" class="nav-badge">0</span>
+          </div>
         </div>
 
         <!-- 第二層：校務六大核心領域 -->
@@ -242,9 +249,12 @@
           </div>
         </div>
 
-        <div style="display: flex; align-items: center; gap: 18px; padding-top: 4px;">
+        <div style="display: flex; align-items: center; gap: 18px; padding-top: 4px; flex-wrap: wrap;">
           <label style="display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer;">
             <input type="checkbox" id="vaultItemStarred" /> ⭐ 標記為重要星號
+          </label>
+          <label style="display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer;">
+            <input type="checkbox" id="vaultItemMeeting" /> 📑 歸入「會議研習資料」
           </label>
           <label style="display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer;">
             <input type="checkbox" id="vaultItemInbox" /> ⚡ 保留在快速收件匣（待日後整理）
@@ -475,8 +485,8 @@
   <div id="toastContainer" class="toast-container"></div>
 
   <!-- 載入核心腳本 -->
-  <script src="data.js?v=9"></script>
-  <script src="supabase-client.js?v=9"></script>
-  <script src="app.js?v=9"></script>
+  <script src="data.js?v=10"></script>
+  <script src="supabase-client.js?v=10"></script>
+  <script src="app.js?v=10"></script>
 </body>
 </html>
