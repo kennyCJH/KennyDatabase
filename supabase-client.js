@@ -216,15 +216,20 @@ class KennyDataStore {
   }
 
   initSupabaseClient() {
+    let cleanUrl = String(this.config.supabaseUrl || '').trim().replace(/\/+$/, '');
+    cleanUrl = cleanUrl.replace(/\/+(?:rest|storage|auth)\/v1(?:\/s3)?$/i, '');
+    cleanUrl = cleanUrl.replace(/^https:\/\/([a-z0-9-]+)\.storage\.supabase\.co$/i, 'https://$1.supabase.co');
+
     if (
       window.supabase &&
-      this.config.supabaseUrl &&
+      cleanUrl &&
       this.config.supabaseAnonKey &&
-      this.config.supabaseUrl.startsWith('https://')
+      cleanUrl.startsWith('https://')
     ) {
       try {
+        this.config.supabaseUrl = cleanUrl;
         this.supabase = window.supabase.createClient(
-          this.config.supabaseUrl.trim(),
+          cleanUrl,
           this.config.supabaseAnonKey.trim()
         );
         this.isCloudConnected = true;
@@ -239,6 +244,30 @@ class KennyDataStore {
     if (!this.backendAvailable) {
       this.cloudMode = 'auto_cloud';
     }
+  }
+
+  formatVaultItemForSupabaseRow(item) {
+    return {
+      id: item.id,
+      type: item.type || 'snippet',
+      title: item.title || '未命名',
+      content: item.content || '',
+      url: item.url || '',
+      file_name: item.file_name || '',
+      file_size: Number(item.file_size) || 0,
+      file_type: item.file_type || '',
+      file_data:
+        item.file_data && item.file_data.length > 160000 && !item.file_data.startsWith('idb://')
+          ? `idb://item_${item.id}`
+          : item.file_data || '',
+      files: Array.isArray(item.files) ? item.files : [],
+      domain: item.domain || 'vision',
+      tags: Array.isArray(item.tags) ? item.tags : [],
+      is_starred: Boolean(item.is_starred),
+      is_inbox: Boolean(item.is_inbox),
+      created_at: item.created_at || new Date().toISOString(),
+      updated_at: item.updated_at || new Date().toISOString()
+    };
   }
 
   // --------------------------------------------------------------------------
@@ -432,7 +461,9 @@ class KennyDataStore {
 
     if (this.cloudMode === 'supabase' && this.supabase) {
       try {
-        await this.supabase.from('vault_items').upsert(updatedItem);
+        await this.supabase
+          .from('vault_items')
+          .upsert(this.formatVaultItemForSupabaseRow(updatedItem));
       } catch (err) {
         console.warn('Supabase 同步資料素材失敗:', err);
       }
@@ -660,25 +691,40 @@ class KennyDataStore {
 
     const fileId = 'file_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
 
-    // 2. 若前端有直接設定 Supabase Storage
+    // 2. 若前端有設定 Supabase Storage（支援中文檔名自動轉安全儲存鍵值，100% 永久保存於 Supabase 1GB 雲端硬碟）
     if (this.cloudMode === 'supabase' && this.supabase) {
       try {
-        const safeName = `${Date.now()}_${file.name.replace(/[^a-zA-Z0-9._-\u4e00-\u9fa5]/g, '_')}`;
+        if (typeof onProgress === 'function') onProgress(25, 1, 2);
+        const dotIdx = file.name.lastIndexOf('.');
+        const ext =
+          dotIdx > 0
+            ? file.name
+                .slice(dotIdx + 1)
+                .replace(/[^a-zA-Z0-9]/g, '')
+                .toLowerCase() || 'bin'
+            : 'bin';
+        const safeStorageKey = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
         const { data, error } = await this.supabase.storage
           .from('kenny-vault-files')
-          .upload(safeName, file, { upsert: true });
+          .upload(safeStorageKey, file, {
+            upsert: true,
+            contentType: file.type || 'application/octet-stream'
+          });
 
         if (!error && data) {
           const { data: urlData } = this.supabase.storage
             .from('kenny-vault-files')
-            .getPublicUrl(safeName);
+            .getPublicUrl(safeStorageKey);
 
+          if (typeof onProgress === 'function') onProgress(100, 2, 2);
           return {
             id: fileId,
             url: urlData.publicUrl,
             file_data: '',
             storageMode: 'supabase'
           };
+        } else if (error) {
+          console.warn('Supabase Storage 回應錯誤，自動啟用分片雲端備援:', error);
         }
       } catch (err) {
         console.warn('Supabase Storage 上傳失敗，自動轉為內建儲存:', err);
@@ -951,7 +997,9 @@ class KennyDataStore {
       config: {
         principalName: this.config.principalName,
         schoolName: this.config.schoolName,
-        principalPin: this.config.principalPin
+        principalPin: this.config.principalPin,
+        supabaseUrl: this.config.supabaseUrl || '',
+        supabaseAnonKey: this.config.supabaseAnonKey || ''
       },
       domains: this.getDomains(),
       vault_items: slimVaultItems,
@@ -960,6 +1008,30 @@ class KennyDataStore {
 
     const jsonStr = JSON.stringify(snapshot);
     let backendSynced = false;
+
+    // 0. 若已綁定 Supabase 雲端資料庫，直接寫入 Supabase PostgreSQL
+    if (this.cloudMode === 'supabase' && this.supabase) {
+      const cleanRows = snapshot.vault_items.map((item) =>
+        this.formatVaultItemForSupabaseRow(item)
+      );
+      const [vRes, sRes, dRes] = await Promise.all([
+        cleanRows.length > 0
+          ? this.supabase.from('vault_items').upsert(cleanRows)
+          : Promise.resolve({ error: null }),
+        snapshot.strategy_pages.length > 0
+          ? this.supabase.from('strategy_pages').upsert(snapshot.strategy_pages)
+          : Promise.resolve({ error: null }),
+        this.supabase.from('app_settings').upsert({
+          key: 'domains',
+          value: snapshot.domains,
+          updated_at: now
+        })
+      ]);
+      if (vRes.error) throw new Error(vRes.error.message || 'vault_items 同步失敗');
+      if (sRes.error) throw new Error(sRes.error.message || 'strategy_pages 同步失敗');
+      if (dRes.error) throw new Error(dRes.error.message || 'app_settings 同步失敗');
+      backendSynced = true;
+    }
 
     // 1. 優先推送至 Render + Supabase Private Storage 後端 API (/api/state/sync)
     try {
@@ -1170,8 +1242,18 @@ class KennyDataStore {
       localStorage.setItem(this.STORAGE_KEYS.DOMAINS, JSON.stringify(snapshot.domains));
     }
     if (snapshot.config) {
-      this.config = { ...this.config, ...snapshot.config };
+      const prevUrl = this.config.supabaseUrl;
+      const prevKey = this.config.supabaseAnonKey;
+      this.config = {
+        ...this.config,
+        ...snapshot.config,
+        supabaseUrl: snapshot.config.supabaseUrl || this.config.supabaseUrl || '',
+        supabaseAnonKey: snapshot.config.supabaseAnonKey || this.config.supabaseAnonKey || ''
+      };
       localStorage.setItem(this.STORAGE_KEYS.CONFIG, JSON.stringify(this.config));
+      if (this.config.supabaseUrl !== prevUrl || this.config.supabaseAnonKey !== prevKey) {
+        this.initSupabaseClient();
+      }
     }
     if (snapshot.updatedAt && !localHasUnsyncedChanges) {
       this.touchUpdatedAt(snapshot.updatedAt);
@@ -1190,10 +1272,36 @@ class KennyDataStore {
     const snapshot = await this.fetchLatestAutoCloudSnapshot();
     if (snapshot) {
       this.applySnapshotToLocal(snapshot, force);
+    }
+
+    // 若已連接 Supabase（或剛從跨機快照自動取得 Supabase 設定），再從 Supabase 拉取最新資料合併
+    if (this.cloudMode === 'supabase' && this.supabase) {
+      try {
+        const [vaultRes, stratRes, domainRes] = await Promise.all([
+          this.supabase.from('vault_items').select('*').order('created_at', { ascending: false }),
+          this.supabase.from('strategy_pages').select('*').order('updated_at', { ascending: false }),
+          this.supabase.from('app_settings').select('*').eq('key', 'domains').maybeSingle()
+        ]);
+        if (!vaultRes.error && !stratRes.error) {
+          this.applySnapshotToLocal({
+            vault_items: vaultRes.data || [],
+            strategy_pages: stratRes.data || [],
+            domains:
+              domainRes.data && Array.isArray(domainRes.data.value)
+                ? domainRes.data.value
+                : undefined
+          });
+        }
+      } catch (e) {
+        console.warn('Supabase 讀取略過:', e);
+      }
+    }
+
+    if (snapshot || (this.cloudMode === 'supabase' && this.supabase)) {
       return {
         vaultCount: this.getVaultItems().length,
         strategyCount: this.getStrategies().length,
-        updatedAt: snapshot.updatedAt
+        updatedAt: this.getLastUpdatedAt()
       };
     }
 

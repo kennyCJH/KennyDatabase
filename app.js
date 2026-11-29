@@ -2031,7 +2031,7 @@ class KennyApp {
   }
 
   copySupabaseSql() {
-    const sql = `-- KennyDatabase Supabase 初始化腳本
+    const sql = `-- KennyDatabase Supabase 初始化腳本（可重複安全執行）
 CREATE TABLE IF NOT EXISTS public.vault_items (
     id TEXT PRIMARY KEY,
     type TEXT NOT NULL,
@@ -2042,6 +2042,7 @@ CREATE TABLE IF NOT EXISTS public.vault_items (
     file_size BIGINT DEFAULT 0,
     file_type TEXT DEFAULT '',
     file_data TEXT DEFAULT '',
+    files JSONB DEFAULT '[]'::jsonb,
     domain TEXT NOT NULL DEFAULT 'inbox',
     tags JSONB DEFAULT '[]'::jsonb,
     is_starred BOOLEAN DEFAULT false,
@@ -2049,6 +2050,8 @@ CREATE TABLE IF NOT EXISTS public.vault_items (
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
+ALTER TABLE public.vault_items ADD COLUMN IF NOT EXISTS files JSONB DEFAULT '[]'::jsonb;
+
 CREATE TABLE IF NOT EXISTS public.strategy_pages (
     id TEXT PRIMARY KEY,
     slug TEXT UNIQUE NOT NULL,
@@ -2064,18 +2067,29 @@ CREATE TABLE IF NOT EXISTS public.strategy_pages (
     updated_at TIMESTAMPTZ DEFAULT NOW(),
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
+
 CREATE TABLE IF NOT EXISTS public.app_settings (
     key TEXT PRIMARY KEY,
     value JSONB NOT NULL,
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
+
 ALTER TABLE public.vault_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.strategy_pages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.app_settings ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Public Access vault_items" ON public.vault_items;
 CREATE POLICY "Public Access vault_items" ON public.vault_items FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Public Access strategy_pages" ON public.strategy_pages;
 CREATE POLICY "Public Access strategy_pages" ON public.strategy_pages FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Public Access app_settings" ON public.app_settings;
 CREATE POLICY "Public Access app_settings" ON public.app_settings FOR ALL USING (true) WITH CHECK (true);
+
 INSERT INTO storage.buckets (id, name, public) VALUES ('kenny-vault-files', 'kenny-vault-files', true) ON CONFLICT (id) DO NOTHING;
+
+DROP POLICY IF EXISTS "Public Access kenny-vault-files" ON storage.objects;
 CREATE POLICY "Public Access kenny-vault-files" ON storage.objects FOR ALL USING (bucket_id = 'kenny-vault-files') WITH CHECK (bucket_id = 'kenny-vault-files');`;
 
     navigator.clipboard.writeText(sql);
